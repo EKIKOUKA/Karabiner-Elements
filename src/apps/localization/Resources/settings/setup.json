@@ -39,32 +39,9 @@
         ,"zh-Hant": "已授予驅動程式延伸功能權限。"
     },
     "settings.setup.completed.input_monitoring": {
-        "en": [
-            "Input event capture is allowed.\n",
-            "(It may be granted via Accessibility permission.)"
-        ]
-        ,"ja": [
-            "入力イベントの取得は許可されています。\n",
-            "（アクセシビリティの許可により、取得が許可されている場合もあります。）"
-        ]
-        ,"zh-Hant": [
-            "已允許擷取輸入事件。\n",
-            "（該權限也可能透過輔助使用權限間接授予。）"
-        ]
-    },
-    "settings.setup.completed.input_monitoring_macos27": {
-        "en": [
-            "Input event capture is allowed.\n",
-            "(It may be granted via Device Control and Data Access permission.)"
-        ]
-        ,"ja": [
-            "入力イベントの取得は許可されています。\n",
-            "（「デバイスの制御とデータへのアクセス」の許可により、取得が許可されている場合もあります。）"
-        ]
-        ,"zh-Hant": [
-            "已允許擷取輸入事件。\n",
-            "（該權限也可能透過「裝置控制與資料取用」權限間接授予。）"
-        ]
+        "en": "Input event capture is allowed."
+        ,"ja": "入力イベントの取得は許可されています。"
+        ,"zh-Hant": "已允許擷取輸入事件。"
     },
     "settings.setup.completed.services": {
         "en": "Background services are enabled."
@@ -569,6 +546,11 @@
         "en": "Open System Settings…"
         ,"ja": "システム設定を開く…"
         ,"zh-Hant": "開啟系統設定…"
+    },
+    "settings.setup.system_settings.open_accessibility": {
+        "en": "Open Accessibility Settings…"
+        ,"ja": "アクセシビリティの設定を開く…"
+        ,"zh-Hant": "開啟「輔助使用」設定…"
     },
     "settings.setup.system_settings.open_device_control_and_data_access": {
         "en": "Open Device Control and Data Access Settings…"

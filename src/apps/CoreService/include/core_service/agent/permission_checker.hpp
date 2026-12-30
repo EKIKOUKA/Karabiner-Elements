@@ -11,7 +11,6 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <pqrs/dispatcher.hpp>
-#include <pqrs/osx/accessibility.hpp>
 #include <pqrs/osx/workspace.hpp>
 #include <pqrs/signal_slot/signal.hpp>
 #include <thread>
@@ -64,16 +63,9 @@ private:
       return;
     }
 
-    // On macOS 26, Accessibility permission may also cover Input Monitoring permission.
-    // (Note that on macOS 14, Input Monitoring permission is still required separately even if Accessibility is granted.)
-    // Therefore, request Accessibility permission first, and only request Input Monitoring permission
-    // if it is still needed after Accessibility has already been granted.
-    if (!result->get_accessibility_process_trusted()) {
-      prompt_accessibility_permission_once();
-    } else {
-      if (!result->get_iohid_listen_event_allowed()) {
-        prompt_input_monitoring_permission_once();
-      }
+    // Basic remapping only requests permission to receive input events.
+    if (!result->required_permissions_granted()) {
+      prompt_input_monitoring_permission_once();
     }
 
     // If permissions were revoked while the agent kept running, the cached bundle permission state can become stale.
@@ -147,14 +139,6 @@ private:
     }
 
     return std::nullopt;
-  }
-
-  static void prompt_accessibility_permission_once() {
-    static std::once_flag once;
-
-    std::call_once(once, [] {
-      pqrs::osx::accessibility::is_process_trusted_with_prompt();
-    });
   }
 
   static void prompt_input_monitoring_permission_once() {

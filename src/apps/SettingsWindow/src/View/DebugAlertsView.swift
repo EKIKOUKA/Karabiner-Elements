@@ -64,13 +64,7 @@ struct DebugAlertsView: View {
     // .setup
     //
     case setupServices
-    case setupAccessibilityMacOS13
-    case setupAccessibilityMacOS27
-    case setupAccessibilityCompletedMacOS13
-    case setupAccessibilityCompletedMacOS27
     case setupInputMonitoring
-    case setupInputMonitoringCompletedMacOS13
-    case setupInputMonitoringCompletedMacOS27
     case setupDriverMacOS13
     case setupDriverMacOS13Advanced
     case setupDriverMacOS15
@@ -78,8 +72,6 @@ struct DebugAlertsView: View {
     case setupDriverMacOS26
     case setupDriverMacOS26Advanced
     case setupServicesRequired
-    case setupAccessibilityRequiredMacOS13
-    case setupAccessibilityRequiredMacOS27
     case setupAgentsOnly
     case setupDaemonsOnly
     case setupServicesMacOS13
@@ -102,15 +94,11 @@ struct DebugAlertsView: View {
         return .services
       case .virtualHidWaiting, .driverWaiting, .driverVersion, .driverVersionAdvanced:
         return .driver
-      case .setupServices, .setupAccessibilityMacOS13, .setupAccessibilityMacOS27,
-        .setupAccessibilityCompletedMacOS13, .setupAccessibilityCompletedMacOS27,
-        .setupInputMonitoring, .setupInputMonitoringCompletedMacOS13,
-        .setupInputMonitoringCompletedMacOS27,
+      case .setupServices, .setupInputMonitoring,
         .setupDriverMacOS13, .setupDriverMacOS13Advanced,
         .setupDriverMacOS15, .setupDriverMacOS15Advanced,
         .setupDriverMacOS26, .setupDriverMacOS26Advanced,
-        .setupServicesRequired, .setupAccessibilityRequiredMacOS13,
-        .setupAccessibilityRequiredMacOS27, .setupAgentsOnly, .setupDaemonsOnly,
+        .setupServicesRequired, .setupAgentsOnly, .setupDaemonsOnly,
         .setupServicesMacOS13, .setupServicesMacOS26:
         return .setup
       case .profileChangedToast, .rulesChangedToast:
@@ -125,35 +113,7 @@ struct DebugAlertsView: View {
     var setup: SetupPreview? {
       switch self {
       case .setupServices: return SetupPreview(debugItem: .services)
-      case .setupAccessibilityMacOS13:
-        return SetupPreview(
-          debugItem: .accessibility,
-          debugAccessibilityPresentation: .macOS13)
-      case .setupAccessibilityMacOS27:
-        return SetupPreview(
-          debugItem: .accessibility,
-          debugAccessibilityPresentation: .macOS27)
-      case .setupAccessibilityCompletedMacOS13:
-        return SetupPreview(
-          debugItem: .accessibility,
-          debugCompleted: true,
-          debugAccessibilityPresentation: .macOS13)
-      case .setupAccessibilityCompletedMacOS27:
-        return SetupPreview(
-          debugItem: .accessibility,
-          debugCompleted: true,
-          debugAccessibilityPresentation: .macOS27)
       case .setupInputMonitoring: return SetupPreview(debugItem: .inputMonitoring)
-      case .setupInputMonitoringCompletedMacOS13:
-        return SetupPreview(
-          debugItem: .inputMonitoring,
-          debugCompleted: true,
-          debugAccessibilityPresentation: .macOS13)
-      case .setupInputMonitoringCompletedMacOS27:
-        return SetupPreview(
-          debugItem: .inputMonitoring,
-          debugCompleted: true,
-          debugAccessibilityPresentation: .macOS27)
       case .setupDriverMacOS13:
         return SetupPreview(
           debugItem: .driverExtension,
@@ -182,17 +142,7 @@ struct DebugAlertsView: View {
           debugShowingAdvanced: true,
           debugDriverPresentation: .macOS26)
       case .setupServicesRequired:
-        return SetupPreview(debugItem: .accessibility, debugWaitingForPrerequisite: true)
-      case .setupAccessibilityRequiredMacOS13:
-        return SetupPreview(
-          debugItem: .inputMonitoring,
-          debugWaitingForPrerequisite: true,
-          debugAccessibilityPresentation: .macOS13)
-      case .setupAccessibilityRequiredMacOS27:
-        return SetupPreview(
-          debugItem: .inputMonitoring,
-          debugWaitingForPrerequisite: true,
-          debugAccessibilityPresentation: .macOS27)
+        return SetupPreview(debugItem: .inputMonitoring, debugWaitingForPrerequisite: true)
       case .setupAgentsOnly:
         return SetupPreview(debugItem: .services, debugAgentsEnabled: true)
       case .setupDaemonsOnly:
@@ -232,19 +182,7 @@ struct DebugAlertsView: View {
       case .driverVersion: return "settings.setup.driver.restart_required"
       case .driverVersionAdvanced: return "settings.debug.driver_advanced"
       case .setupServices: return "settings.setup.services.permission"
-      case .setupAccessibilityMacOS13:
-        return SetupAccessibilityPresentation.macOS13.permissionLocalizationKey
-      case .setupAccessibilityMacOS27:
-        return SetupAccessibilityPresentation.macOS27.permissionLocalizationKey
-      case .setupAccessibilityCompletedMacOS13:
-        return SetupAccessibilityPresentation.macOS13.completedLocalizationKey
-      case .setupAccessibilityCompletedMacOS27:
-        return SetupAccessibilityPresentation.macOS27.completedLocalizationKey
       case .setupInputMonitoring: return "settings.setup.input_monitoring.permission"
-      case .setupInputMonitoringCompletedMacOS13:
-        return SetupAccessibilityPresentation.macOS13.completedInputMonitoringLocalizationKey
-      case .setupInputMonitoringCompletedMacOS27:
-        return SetupAccessibilityPresentation.macOS27.completedInputMonitoringLocalizationKey
       case .setupDriverMacOS13: return "settings.setup.driver_legacy.permission"
       case .setupDriverMacOS13Advanced: return "settings.debug.setup_driver_advanced"
       case .setupDriverMacOS15: return "settings.setup.driver.permission"
@@ -252,10 +190,6 @@ struct DebugAlertsView: View {
       case .setupDriverMacOS26: return "settings.setup.driver.permission"
       case .setupDriverMacOS26Advanced: return "settings.debug.setup_driver_advanced"
       case .setupServicesRequired: return "settings.setup.services_required"
-      case .setupAccessibilityRequiredMacOS13:
-        return SetupAccessibilityPresentation.macOS13.requiredLocalizationKey
-      case .setupAccessibilityRequiredMacOS27:
-        return SetupAccessibilityPresentation.macOS27.requiredLocalizationKey
       case .setupAgentsOnly: return "settings.debug.setup_agents_only"
       case .setupDaemonsOnly: return "settings.debug.setup_daemons_only"
       case .setupServicesMacOS13, .setupServicesMacOS26:
@@ -267,9 +201,6 @@ struct DebugAlertsView: View {
 
     var macOSVersionRange: String? {
       switch self {
-      case .setupAccessibilityMacOS13, .setupAccessibilityCompletedMacOS13,
-        .setupInputMonitoringCompletedMacOS13, .setupAccessibilityRequiredMacOS13:
-        "macOS 13–26"
       case .setupDriverMacOS13, .setupDriverMacOS13Advanced:
         "macOS 13–14"
       case .setupServicesMacOS13:
@@ -280,9 +211,6 @@ struct DebugAlertsView: View {
         "macOS 26+"
       case .setupServicesMacOS26:
         "macOS 26+"
-      case .setupAccessibilityMacOS27, .setupAccessibilityCompletedMacOS27,
-        .setupInputMonitoringCompletedMacOS27, .setupAccessibilityRequiredMacOS27:
-        "macOS 27+"
       default:
         nil
       }
@@ -427,15 +355,11 @@ struct DebugAlertsView: View {
       DriverVersionMismatchedAlertView()
     case .driverVersionAdvanced:
       DriverVersionMismatchedAlertView(showingAdvanced: true)
-    case .setupServices, .setupAccessibilityMacOS13, .setupAccessibilityMacOS27,
-      .setupAccessibilityCompletedMacOS13, .setupAccessibilityCompletedMacOS27,
-      .setupInputMonitoring, .setupInputMonitoringCompletedMacOS13,
-      .setupInputMonitoringCompletedMacOS27,
+    case .setupServices, .setupInputMonitoring,
       .setupDriverMacOS13, .setupDriverMacOS13Advanced,
       .setupDriverMacOS15, .setupDriverMacOS15Advanced,
       .setupDriverMacOS26, .setupDriverMacOS26Advanced,
-      .setupServicesRequired, .setupAccessibilityRequiredMacOS13,
-      .setupAccessibilityRequiredMacOS27, .setupAgentsOnly, .setupDaemonsOnly,
+      .setupServicesRequired, .setupAgentsOnly, .setupDaemonsOnly,
       .setupServicesMacOS13, .setupServicesMacOS26,
       .profileChangedToast, .rulesChangedToast:
       EmptyView()  // Setup and toast previews use their normal presentation instead.

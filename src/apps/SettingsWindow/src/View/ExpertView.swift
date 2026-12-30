@@ -142,6 +142,13 @@ struct ExpertView: View {
               .foregroundColor(.secondary)
               .fixedSize(horizontal: false, vertical: true)
             }
+
+            let monitoring = settings.configuration.globalConfiguration.accessibilityMonitoring
+            if monitoring.frontmostApplication || monitoring.focusedWindow
+              || monitoring.focusedUiElement
+            {
+              AccessibilityPermissionButton()
+            }
           }
           .padding()
           .frame(maxWidth: .infinity, alignment: .leading)

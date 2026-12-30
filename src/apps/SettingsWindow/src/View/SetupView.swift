@@ -2,21 +2,14 @@ import SwiftUI
 
 enum SetupItem: String, CaseIterable, Identifiable, Hashable {
   case services
-  case accessibility
   case inputMonitoring
   case driverExtension
 
   var id: Self { self }
 
-  func title(accessibilityPresentation: SetupAccessibilityPresentation) -> String {
+  var title: String {
     switch self {
     case .services: return "settings.setup.item.services"
-    case .accessibility: return accessibilityPresentation.itemLocalizationKey
-    // Depending on the macOS version, granting Accessibility permission may also allow Input Monitoring.
-    // In that case, both requirements are considered completed once Accessibility is granted, so if we call it
-    // "Input Monitoring", users may wonder why it is marked as completed even though they did not explicitly
-    // allow Input Monitoring.
-    // To avoid that confusion, the displayed label is changed to "Capture Input Events".
     case .inputMonitoring: return "settings.setup.item.input_monitoring"
     case .driverExtension: return "settings.setup.item.driver"
     }
@@ -26,8 +19,6 @@ enum SetupItem: String, CaseIterable, Identifiable, Hashable {
     switch setup {
     case .services:
       .services
-    case .accessibility:
-      .accessibility
     case .inputMonitoring:
       .inputMonitoring
     case .driverExtension:
@@ -47,7 +38,6 @@ struct SetupPreview {
   let debugDaemonsEnabled: Bool
   let debugServicesPresentation: SetupServicesPresentation?
   let debugDriverPresentation: SetupDriverPresentation?
-  let debugAccessibilityPresentation: SetupAccessibilityPresentation?
 
   init(
     debugItem: SetupItem,
@@ -57,8 +47,7 @@ struct SetupPreview {
     debugAgentsEnabled: Bool = false,
     debugDaemonsEnabled: Bool = false,
     debugServicesPresentation: SetupServicesPresentation? = nil,
-    debugDriverPresentation: SetupDriverPresentation? = nil,
-    debugAccessibilityPresentation: SetupAccessibilityPresentation? = nil
+    debugDriverPresentation: SetupDriverPresentation? = nil
   ) {
     self.debugItem = debugItem
     self.debugCompleted = debugCompleted
@@ -68,7 +57,6 @@ struct SetupPreview {
     self.debugDaemonsEnabled = debugDaemonsEnabled
     self.debugServicesPresentation = debugServicesPresentation
     self.debugDriverPresentation = debugDriverPresentation
-    self.debugAccessibilityPresentation = debugAccessibilityPresentation
   }
 }
 
@@ -92,10 +80,6 @@ struct SetupView: View {
     return contentViewStates.setupItemCompleted(item)
   }
 
-  private var accessibilityPresentation: SetupAccessibilityPresentation {
-    debugPreview?.debugAccessibilityPresentation ?? .current
-  }
-
   private var servicesPresentation: SetupServicesPresentation {
     debugPreview?.debugServicesPresentation ?? .current
   }
@@ -109,7 +93,7 @@ struct SetupView: View {
       List(SetupItem.allCases, selection: $selectedItem) { item in
         Label(
           title: {
-            AppLocalizedText(item.title(accessibilityPresentation: accessibilityPresentation))
+            AppLocalizedText(item.title)
               .lineLimit(nil)
           },
           icon: {
@@ -141,15 +125,9 @@ struct SetupView: View {
                     coreDaemonsEnabled: debugPreview?.debugDaemonsEnabled,
                     coreAgentsEnabled: debugPreview?.debugAgentsEnabled),
                 presentation: servicesPresentation)
-            case .accessibility:
-              if setupItemWaitingForAnotherSetup(.accessibility) {
-                setupServicesFirstView()
-              } else {
-                SetupAccessibilityView(presentation: accessibilityPresentation)
-              }
             case .inputMonitoring:
               if setupItemWaitingForAnotherSetup(.inputMonitoring) {
-                setupAccessibilityFirstView()
+                setupServicesFirstView()
               } else {
                 SetupInputMonitoringView()
               }
@@ -217,10 +195,8 @@ struct SetupView: View {
     switch item {
     case .services:
       return "settings.setup.completed.services"
-    case .accessibility:
-      return accessibilityPresentation.completedLocalizationKey
     case .inputMonitoring:
-      return accessibilityPresentation.completedInputMonitoringLocalizationKey
+      return "settings.setup.completed.input_monitoring"
     case .driverExtension:
       return "settings.setup.completed.driver"
     }
@@ -233,11 +209,7 @@ struct SetupView: View {
     switch item {
     case .services:
       return false
-    case .accessibility:
-      return !itemCompleted(.services)
-    case .inputMonitoring:
-      return !itemCompleted(.accessibility)
-    case .driverExtension:
+    case .inputMonitoring, .driverExtension:
       return !itemCompleted(.services)
     }
   }
@@ -256,27 +228,6 @@ struct SetupView: View {
       } label: {
         AppLocalizedConstrainedLabel(
           "settings.setup.open_services",
-          systemImage: "arrow.left.circle.fill"
-        )
-      }
-      .buttonStyle(.link)
-    }
-  }
-
-  @ViewBuilder
-  private func setupAccessibilityFirstView() -> some View {
-    VStack(alignment: .leading, spacing: 20.0) {
-      AppLocalizedLabel(
-        accessibilityPresentation.requiredLocalizationKey,
-        systemImage: "lightbulb"
-      )
-      .font(.system(size: 24))
-
-      Button {
-        selectedItem = .accessibility
-      } label: {
-        AppLocalizedConstrainedLabel(
-          accessibilityPresentation.openSetupLocalizationKey,
           systemImage: "arrow.left.circle.fill"
         )
       }

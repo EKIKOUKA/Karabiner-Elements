@@ -241,8 +241,6 @@ final class ContentViewStates: ObservableObject {
     switch item {
     case .services:
       return localServicesGuidanceContext.servicesEnabled == true
-    case .accessibility:
-      return coreServiceDaemonState.accessibilityProcessTrusted == true
     case .inputMonitoring:
       return coreServiceDaemonState.inputMonitoringGranted == true
     case .driverExtension:

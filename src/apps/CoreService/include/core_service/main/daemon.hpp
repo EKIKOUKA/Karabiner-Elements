@@ -42,8 +42,8 @@ int daemon() {
   // Synchronize localizations.json from Karabiner-Elements.app.
   //
 
-  // Refresh the catalog when upgrading from a 17.0.0 Dev build with zh-Hans.
-  localizations_utility::synchronize(std::string(karabiner_version) + ":zh-Hant-1");
+  // Refresh the catalog when installing an updated Dev build with the same version.
+  localizations_utility::synchronize(std::string(karabiner_version) + ":zh-Hant-2");
 
   //
   // Check Karabiner-Elements.app exists

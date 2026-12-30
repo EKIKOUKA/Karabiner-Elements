@@ -249,22 +249,8 @@ private:
       return settings_window_guidance_setup::services;
     }
 
-    auto iohid_listen_event_allowed = std::optional<bool>();
-    auto accessibility_process_trusted = std::optional<bool>();
-    if (auto permission_check_result = core_service_daemon_state_.get_bundle_permission_check_result()) {
-      iohid_listen_event_allowed = permission_check_result->get_iohid_listen_event_allowed();
-      accessibility_process_trusted = permission_check_result->get_accessibility_process_trusted();
-    }
-
-    // On macOS 26, Accessibility permission may also cover Input Monitoring permission.
-    // (Note that on macOS 14, Input Monitoring permission is still required separately even if Accessibility is granted.)
-    // Therefore, since Accessibility permission is requested first,
-    // the Accessibility setup is also displayed with higher priority than the Input Monitoring setup.
-    if (accessibility_process_trusted == std::optional<bool>(false)) {
-      return settings_window_guidance_setup::accessibility;
-    }
-
-    if (iohid_listen_event_allowed == std::optional<bool>(false)) {
+    if (auto result = core_service_daemon_state_.get_bundle_permission_check_result();
+        result && !result->required_permissions_granted()) {
       return settings_window_guidance_setup::input_monitoring;
     }
 

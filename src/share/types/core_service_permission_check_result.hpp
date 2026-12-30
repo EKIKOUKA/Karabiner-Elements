@@ -22,8 +22,7 @@ public:
   }
 
   [[nodiscard]] bool required_permissions_granted() const {
-    return iohid_listen_event_allowed_ &&
-           accessibility_process_trusted_;
+    return iohid_listen_event_allowed_;
   }
 
   bool operator==(const core_service_permission_check_result&) const = default;

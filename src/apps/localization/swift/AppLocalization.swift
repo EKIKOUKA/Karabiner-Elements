@@ -54,7 +54,7 @@ final class AppLocalization: ObservableObject {
 
   private static let currentVersion =
     (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-      .map { $0 + ":zh-Hant-1" }
+      .map { $0 + ":zh-Hant-2" }
 
   static let shared = AppLocalization(
     fallbackSource: bundledSource,

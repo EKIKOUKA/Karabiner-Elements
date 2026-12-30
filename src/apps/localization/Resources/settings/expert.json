@@ -34,6 +34,11 @@
         ,"ja": "システム全体のアクセシビリティ情報を使用して、通常のアプリ切り替えでは検出できないことがあるSpotlightなどのシステムオーバーレイを検出します。"
         ,"zh-Hant": "使用系統範圍的輔助使用資訊來偵測 Spotlight 等可能不會顯示為一般的應用程式切換的系統覆疊介面。"
     },
+    "settings.expert.accessibility_monitoring.open_protection_override": {
+        "en": "Open System & App Protection Override Settings…"
+        ,"ja": "「システムとアプリの保護を無視」の設定を開く…"
+        ,"zh-Hant": "開啟「略過系統與 App 保護」設定…"
+    },
     "settings.expert.additional_device_identifier_fields": {
         "en": "Additional device identifier fields"
         ,"ja": "追加のデバイス識別フィールド"

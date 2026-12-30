@@ -238,7 +238,7 @@ int main() {
     expect(c.manager.get_guidance_state().get_current_alert() == krbn::settings_window_guidance_alert::none);
   };
 
-  "settings_window_guidance_manager accessibility setup"_test = [] {
+  "settings_window_guidance_manager remapping without accessibility"_test = [] {
     auto c = manager_test_context(manager_test_context::initialization_parameters{
         .enabled = true,
         .running = true,
@@ -247,13 +247,18 @@ int main() {
     c.wait_until(std::chrono::milliseconds(0));
 
     c.manager.async_update_core_service_daemon_state(make_core_service_daemon_state(core_service_daemon_state_initialization_parameters{
-        .iohid_listen_event_allowed = false,
+        .iohid_listen_event_allowed = true,
         .accessibility_process_trusted = false,
     }));
 
     c.wait_until(std::chrono::milliseconds(0));
 
-    expect(c.manager.get_guidance_state().get_current_setup() == krbn::settings_window_guidance_setup::accessibility);
+    krbn::core_service_permission_check_result permissions;
+    permissions.set_iohid_listen_event_allowed(true);
+    expect(permissions.required_permissions_granted());
+    expect(!permissions.get_accessibility_process_trusted());
+
+    expect(c.manager.get_guidance_state().get_current_setup() == krbn::settings_window_guidance_setup::none);
     expect(c.manager.get_guidance_state().get_current_alert() == krbn::settings_window_guidance_alert::none);
   };
 
@@ -396,12 +401,12 @@ int main() {
 
     c.wait_until(std::chrono::milliseconds(0));
 
-    expect(c.manager.get_guidance_state().get_current_setup() == krbn::settings_window_guidance_setup::accessibility);
+    expect(c.manager.get_guidance_state().get_current_setup() == krbn::settings_window_guidance_setup::input_monitoring);
     expect(c.manager.get_guidance_state().get_current_alert() == krbn::settings_window_guidance_alert::none);
 
     c.wait_until(std::chrono::milliseconds(3000));
 
-    expect(c.manager.get_guidance_state().get_current_setup() == krbn::settings_window_guidance_setup::accessibility);
+    expect(c.manager.get_guidance_state().get_current_setup() == krbn::settings_window_guidance_setup::input_monitoring);
     expect(c.manager.get_guidance_state().get_current_alert() == krbn::settings_window_guidance_alert::karabiner_json_parse_error);
   };
 

@@ -113,6 +113,7 @@
           "kind": "group",
           "path": "View",
           "children": [
+            { "path": "AccessibilityPermissionButton.swift", "target-membership": [ "Karabiner-Elements/compile-sources" ] },
             { "path": "ActionView.swift", "target-membership": [ "Karabiner-Elements/compile-sources" ] },
             { "path": "ActivateDriverButton.swift", "target-membership": [ "Karabiner-Elements/compile-sources" ] },
             { "path": "ChangedSettingsView.swift", "target-membership": [ "Karabiner-Elements/compile-sources" ] },
@@ -147,7 +148,6 @@
             { "path": "SearchField.swift", "target-membership": [ "Karabiner-Elements/compile-sources" ] },
             { "path": "ServicesNotRunningAlertView.swift", "target-membership": [ "Karabiner-Elements/compile-sources" ] },
             { "path": "SettingsAlertView.swift", "target-membership": [ "Karabiner-Elements/compile-sources" ] },
-            { "path": "SetupAccessibilityView.swift", "target-membership": [ "Karabiner-Elements/compile-sources" ] },
             { "path": "SetupDriverExtensionView.swift", "target-membership": [ "Karabiner-Elements/compile-sources" ] },
             { "path": "SetupDriverExtensionViewMacOS13.swift", "target-membership": [ "Karabiner-Elements/compile-sources" ] },
             { "path": "SetupInputMonitoringView.swift", "target-membership": [ "Karabiner-Elements/compile-sources" ] },
