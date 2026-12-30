@@ -4,6 +4,7 @@
 // The owner must call async_stop and wait for its completion before releasing
 // the last reference.
 
+#include "display_brightness_passthrough.hpp"
 #include "event_tap_utility.hpp"
 #include "keyboard_fallback_loop_guard.hpp"
 #include "keyboard_suppression.hpp"
@@ -39,9 +40,11 @@ public:
   event_tap_monitor(const event_tap_monitor&) = delete;
 
   event_tap_monitor(bool cgeventtap_fallback_enabled,
+                    bool preserve_display_brightness,
                     pqrs::not_null_shared_ptr_t<pressed_keys_manager> virtual_hid_keyboard_pressed_keys_manager,
                     pqrs::not_null_shared_ptr_t<keyboard_suppression> keyboard_suppression)
       : cgeventtap_fallback_enabled_(cgeventtap_fallback_enabled),
+        preserve_display_brightness_(preserve_display_brightness),
         virtual_hid_keyboard_pressed_keys_manager_(virtual_hid_keyboard_pressed_keys_manager),
         keyboard_suppression_(keyboard_suppression) {
     dispatcher_client_constructor_guard_.initialize(
@@ -397,6 +400,17 @@ private:
             return event;
           }
 
+          // Consume virtual-HID suppression above before passing through native
+          // brightness. Never enqueue these events: that would emit a duplicate
+          // through virtual HID and lose the original display targeting again.
+          if (cgeventtap_fallback_enabled_ && preserve_display_brightness_) {
+            if (auto m = normalized_keyboard_event.second.get_if<momentary_switch_event>()) {
+              if (is_display_brightness_usage(m->get_usage_pair())) {
+                return event;
+              }
+            }
+          }
+
           if (cgeventtap_fallback_enabled_) {
             if (keyboard_fallback_loop_guard_.should_suspend(normalized_keyboard_event.second,
                                                              std::chrono::steady_clock::now())) {
@@ -460,6 +474,7 @@ private:
 
   std::unique_ptr<pqrs::cf::run_loop_thread> cf_run_loop_thread_;
   bool cgeventtap_fallback_enabled_;
+  bool preserve_display_brightness_;
   // Written by the dispatcher and read by the event tap run-loop thread.
   std::atomic<bool> virtual_hid_keyboard_is_iso_{false};
   pqrs::not_null_shared_ptr_t<pressed_keys_manager> virtual_hid_keyboard_pressed_keys_manager_;

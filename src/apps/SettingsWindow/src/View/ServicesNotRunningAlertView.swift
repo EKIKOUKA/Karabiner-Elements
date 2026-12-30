@@ -35,12 +35,12 @@ struct ServicesNotRunningAlertView: View {
           VStack(alignment: .leading, spacing: 20.0) {
             VStack(alignment: .leading, spacing: 0.0) {
               Label(
-                "Karabiner-Elements Non-Privileged Agents v3",
+                "Karabiner-Elements Dev Non-Privileged Agents v3",
                 systemImage:
                   guidanceContext.coreAgentsRunning == true
                   ? "checkmark.circle.fill" : "circle")
               Label(
-                "Karabiner-Elements Privileged Daemons v3",
+                "Karabiner-Elements Dev Privileged Daemons v3",
                 systemImage:
                   guidanceContext.coreDaemonsRunning == true
                   ? "checkmark.circle.fill" : "circle")

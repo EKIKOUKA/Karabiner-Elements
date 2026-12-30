@@ -28,7 +28,7 @@ int daemon() {
   //
 
   logger::set_async_rotating_logger("core_service (daemon)",
-                                    "/var/log/karabiner/core_service.log",
+                                    "/var/log/karabiner-dev/core_service.log",
                                     pqrs::spdlog::filesystem::log_directory_perms_0755);
   logger::get_logger()->info("version {0}", karabiner_version);
 
@@ -42,13 +42,14 @@ int daemon() {
   // Synchronize localizations.json from Karabiner-Elements.app.
   //
 
-  localizations_utility::synchronize(karabiner_version);
+  // Refresh the catalog when upgrading from a 17.0.0 Dev build with zh-Hans.
+  localizations_utility::synchronize(std::string(karabiner_version) + ":zh-Hant-1");
 
   //
   // Check Karabiner-Elements.app exists
   //
 
-  auto settings_application_url = pqrs::osx::workspace::find_application_url_by_bundle_identifier("org.pqrs.Karabiner-Elements.Settings");
+  auto settings_application_url = pqrs::osx::workspace::find_application_url_by_bundle_identifier("org.pqrs.Karabiner-Elements.Settings.Dev");
   logger::get_logger()->info("Karabiner-Elements.app path: {0}", settings_application_url);
 
   //

@@ -7,8 +7,6 @@ export PATH
 # Remove files
 #
 
-rm -rf '/Applications/Karabiner-Elements.app'
-rm -rf '/Applications/Karabiner-EventViewer.app'
-rm -rf '/Library/Application Support/org.pqrs/Karabiner-Elements'
+rm -rf '/Applications/Karabiner-Elements Dev.app'
 
 exit 0

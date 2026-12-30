@@ -1,4 +1,4 @@
-INSTALL_DIR ?= /Library/Application Support/org.pqrs/Karabiner-Elements
+INSTALL_DIR ?= /Library/Application Support/org.pqrs/Karabiner-Elements-Dev
 
 .PHONY: all check install format clean
 all:

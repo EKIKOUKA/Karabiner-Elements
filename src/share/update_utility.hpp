@@ -24,14 +24,9 @@ public:
 private:
   static void launch_updater(const std::string& argument,
                              bool activates) {
-    system("/usr/bin/killall -KILL Karabiner-Updater");
-
-    pqrs::osx::workspace::open_application_by_bundle_path(
-        "/Applications/Karabiner-Elements.app/Contents/Helpers/Karabiner-Updater.app",
-        pqrs::osx::workspace::open_configuration{
-            .activates = activates,
-            .adds_to_recent_items = false,
-            .arguments = {argument}});
+    // Dev packages are rebuilt locally so an upstream update cannot replace custom changes.
+    (void)argument;
+    (void)activates;
   }
 };
 } // namespace krbn

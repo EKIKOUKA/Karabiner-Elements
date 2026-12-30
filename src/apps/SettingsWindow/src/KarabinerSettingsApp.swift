@@ -24,7 +24,6 @@ struct KarabinerSettingsApp: App {
     // Unregister old agents
     //
 
-    krbn_services_bootout_and_disable_old_agents()
 
     //
     // Setup CoreServiceClient
@@ -42,7 +41,7 @@ struct KarabinerSettingsApp: App {
 
   var body: some Scene {
     Window(
-      AppLanguage.text("settings.general.window.title", locale: settings.uiLocale),
+      "Karabiner-Elements Dev",
       id: "main",
       content: {
         ContentView()

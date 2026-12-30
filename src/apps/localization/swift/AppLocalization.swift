@@ -46,14 +46,15 @@ struct LocalizationCatalog: Equatable, Sendable {
 final class AppLocalization: ObservableObject {
   private static let defaultSource = URL(
     fileURLWithPath:
-      "/Library/Application Support/org.pqrs/Karabiner-Elements/localizations.json")
+      "/Library/Application Support/org.pqrs/Karabiner-Elements-Dev/localizations.json")
 
   private static let bundledSource = URL(
     fileURLWithPath:
-      "/Applications/Karabiner-Elements.app/Contents/Resources/localizations.json")
+      "/Applications/Karabiner-Elements Dev.app/Contents/Resources/localizations.json")
 
   private static let currentVersion =
-    Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+      .map { $0 + ":zh-Hant-1" }
 
   static let shared = AppLocalization(
     fallbackSource: bundledSource,
@@ -132,7 +133,7 @@ final class AppLocalization: ObservableObject {
 
     // Watch the file for in-place writes and its parent for creation or replacement.
     for url in [
-      source,  // /Library/Application Support/org.pqrs/Karabiner-Elements/localizations.json
+      source,  // /Library/Application Support/org.pqrs/Karabiner-Elements-Dev/localizations.json
       source.deletingLastPathComponent(),  // /Library/Application Support/org.pqrs/Karabiner-Elements
     ] {
       let descriptor = open(url.path, O_EVTONLY | O_CLOEXEC)

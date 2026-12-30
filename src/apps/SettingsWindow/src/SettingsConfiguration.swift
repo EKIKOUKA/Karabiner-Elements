@@ -178,6 +178,7 @@ struct SettingsConfiguration: Decodable {
     var ignoreVendorEvents: Bool
     var treatAsBuiltInKeyboard: Bool
     var disableBuiltInKeyboardIfExists: Bool
+    var modifyEventsViaCgeventtap: Bool
     var pointingMotionXyMultiplier: Double
     var pointingMotionWheelsMultiplier: Double
     var mouseFlipX: Bool

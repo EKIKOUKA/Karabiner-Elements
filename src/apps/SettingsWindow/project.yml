@@ -11,7 +11,7 @@ options:
 targets:
   Karabiner-Elements:
     settings:
-      PRODUCT_BUNDLE_IDENTIFIER: org.pqrs.Karabiner-Elements.Settings
+      PRODUCT_BUNDLE_IDENTIFIER: org.pqrs.Karabiner-Elements.Settings.Dev
       ASSETCATALOG_COMPILER_APPICON_NAME: KarabinerElements
       CODE_SIGN_ENTITLEMENTS: ''
       CODE_SIGN_IDENTITY: '-'

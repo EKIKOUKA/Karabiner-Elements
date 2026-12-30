@@ -3,10 +3,10 @@
 <plist version="1.0">
   <dict>
     <key>Label</key>
-    <string>org.pqrs.service.daemon.Karabiner-Core-Service-v3</string>
+    <string>org.pqrs.service.daemon.Karabiner-Core-Service-v3-Dev</string>
     <key>MachServices</key>
     <dict>
-      <key>org.pqrs.Karabiner-Core-Service.daemon</key>
+      <key>org.pqrs.Karabiner-Core-Service.daemon.Dev</key>
       <true/>
     </dict>
     <key>KeepAlive</key>
@@ -15,7 +15,7 @@
     <string>Interactive</string>
     <key>ProgramArguments</key>
     <array>
-      <string>/Applications/Karabiner-Elements.app/Contents/Helpers/Karabiner-Core-Service.app/Contents/MacOS/Karabiner-Core-Service</string>
+      <string>/Applications/Karabiner-Elements Dev.app/Contents/Helpers/Karabiner-Core-Service.app/Contents/MacOS/Karabiner-Core-Service</string>
     </array>
   </dict>
 </plist>

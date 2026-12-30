@@ -22,6 +22,10 @@ package: clean
 build:
 	$(MAKE) -C src
 
+.PHONY: dev-build
+dev-build:
+	$(MAKE) -C src dev
+
 clean:
 	$(MAKE) -C src clean
 	$(MAKE) -C tests clean

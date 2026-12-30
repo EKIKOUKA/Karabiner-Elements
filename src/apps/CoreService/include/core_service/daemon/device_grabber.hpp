@@ -5,6 +5,7 @@
 #include "constants.hpp"
 #include "core_service/daemon/core_service_daemon_state_manager.hpp"
 #include "device_grabber_details/device_key_code_manipulator_manager.hpp"
+#include "device_grabber_details/event_tap_device_resolver.hpp"
 #include "device_grabber_details/entry.hpp"
 #include "device_grabber_details/fn_function_keys_manipulator_manager.hpp"
 #include "device_grabber_details/simple_modifications_manipulator_manager.hpp"
@@ -120,20 +121,22 @@ public:
             async_grab_devices();
           });
 
-          virtual_hid_device_service_client_->connect_failed.connect([weak_core_service_daemon_state_manager](auto&& error_code) {
+          virtual_hid_device_service_client_->connect_failed.connect([this, weak_core_service_daemon_state_manager](auto&& error_code) {
             logger::get_logger()->debug("virtual_hid_device_service_client_ connect_failed: {0}", error_code.message());
 
             if (auto m = weak_core_service_daemon_state_manager.lock()) {
               m->set_virtual_hid_device_service_client_connected(false);
             }
+            setup_event_tap_monitor(false);
           });
 
-          virtual_hid_device_service_client_->closed.connect([weak_core_service_daemon_state_manager] {
+          virtual_hid_device_service_client_->closed.connect([this, weak_core_service_daemon_state_manager] {
             logger::get_logger()->debug("virtual_hid_device_service_client_ closed");
 
             if (auto m = weak_core_service_daemon_state_manager.lock()) {
               m->set_virtual_hid_device_service_client_connected(false);
             }
+            setup_event_tap_monitor(false);
 
             // Wait automatic reconnection.
             //
@@ -170,6 +173,8 @@ public:
               logger::get_logger()->info("virtual_hid_device_service_client_ virtual_hid_keyboard_ready_response: {0}", ready);
 
               virtual_hid_devices_state_.set_virtual_hid_keyboard_ready(ready);
+              setup_event_tap_monitor(ready && cgeventtap_fallback_enabled_,
+                                      cgeventtap_fallback_preserve_display_brightness_);
               async_post_virtual_hid_devices_state_changed_event();
 
               if (auto m = weak_core_service_daemon_state_manager.lock()) {
@@ -299,6 +304,8 @@ public:
               entry->set_temporarily_ignore(
                   temporarily_ignored_device_ids_.contains(device_id));
 
+              refresh_cgeventtap_configuration();
+
               entry->hid_values_arrived.connect([this](auto&& entry,
                                                        auto&& event_queue_entries) {
                 hid_values_arrived(entry,
@@ -374,6 +381,7 @@ public:
                 it->second->handle_device_terminated();
                 entries_.erase(it);
                 connected_devices_changed();
+                refresh_cgeventtap_configuration();
               }
             }
 
@@ -383,6 +391,9 @@ public:
 
             physical_pressed_momentary_switch_events_.erase(device_id);
             hat_switch_converter::get_global_hat_switch_converter()->erase_device(device_id);
+            if (event_tap_keyboard_device_id_ == device_id) {
+              event_tap_keyboard_device_id_.reset();
+            }
 
             // ----------------------------------------
 
@@ -527,7 +538,7 @@ public:
 
           auto& profile = core_configuration_->get_selected_profile();
 
-          set_cgeventtap_fallback_enabled(core_configuration_->get_global_configuration().get_enable_cgeventtap_fallback());
+          refresh_cgeventtap_configuration();
 
           if (post_event_to_virtual_devices_manipulator_) {
             post_event_to_virtual_devices_manipulator_->set_sleep_shortcut_delay(
@@ -828,14 +839,28 @@ private:
   }
 
   void event_tap_keyboard_event_arrived(event_type event_type, const event_queue::event& event) {
-    if (unbalanced_momentary_switch_event(device_id(0),
+    const auto resolved_device_id =
+        device_grabber_details::resolve_event_tap_keyboard_device_id(entries_);
+    if (event_tap_keyboard_device_id_ != resolved_device_id) {
+      if (event_tap_keyboard_device_id_) {
+        physical_pressed_momentary_switch_events_.erase(*event_tap_keyboard_device_id_);
+        post_device_ungrabbed_event(*event_tap_keyboard_device_id_);
+      }
+      if (resolved_device_id) {
+        post_device_grabbed_event(entries_.at(*resolved_device_id)->get_device_properties());
+      }
+      event_tap_keyboard_device_id_ = resolved_device_id;
+    }
+
+    const auto source_device_id = resolved_device_id.value_or(device_id(0));
+    if (unbalanced_momentary_switch_event(source_device_id,
                                           event,
                                           event_type)) {
       return;
     }
 
     event_queue::entry entry({
-        .device_id = device_id(0),
+        .device_id = source_device_id,
         .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
         .event = event,
         .event_type = event_type,
@@ -1117,14 +1142,31 @@ private:
     }
   }
 
-  void set_cgeventtap_fallback_enabled(bool value) {
-    if (cgeventtap_fallback_enabled_ == value) {
+  void refresh_cgeventtap_configuration() {
+    auto preserve_display_brightness = std::ranges::any_of(
+        entries_ | std::views::values,
+        [](const auto& entry) {
+          return entry->uses_cgeventtap_fallback();
+        });
+
+    auto enabled =
+        core_configuration_->get_global_configuration().get_enable_cgeventtap_fallback() ||
+        preserve_display_brightness;
+
+    set_cgeventtap_fallback_enabled(enabled,
+                                    preserve_display_brightness);
+  }
+
+  void set_cgeventtap_fallback_enabled(bool value, bool preserve_display_brightness) {
+    if (cgeventtap_fallback_enabled_ == value &&
+        cgeventtap_fallback_preserve_display_brightness_ == preserve_display_brightness) {
       logger::get_logger()->debug("enable_cgeventtap_fallback unchanged: effective={0}",
                                   cgeventtap_fallback_enabled_);
       return;
     }
 
     cgeventtap_fallback_enabled_ = value;
+    cgeventtap_fallback_preserve_display_brightness_ = preserve_display_brightness;
 
     logger::get_logger()->debug("enable_cgeventtap_fallback changed: effective={0}",
                                 cgeventtap_fallback_enabled_);
@@ -1133,19 +1175,24 @@ private:
       post_event_to_virtual_devices_manipulator_->set_cgeventtap_fallback_enabled(cgeventtap_fallback_enabled_);
     }
 
-    setup_event_tap_monitor(cgeventtap_fallback_enabled_);
+    setup_event_tap_monitor(virtual_hid_devices_state_.get_virtual_hid_keyboard_ready() &&
+                                cgeventtap_fallback_enabled_,
+                            cgeventtap_fallback_preserve_display_brightness_);
 
     async_grab_devices();
   }
 
-  void setup_event_tap_monitor(bool cgeventtap_fallback_enabled) {
-    logger::get_logger()->debug("setup_event_tap_monitor (enable_cgeventtap_fallback={0})",
-                                cgeventtap_fallback_enabled);
+  void setup_event_tap_monitor(bool cgeventtap_fallback_enabled,
+                               bool preserve_display_brightness = false) {
+    logger::get_logger()->debug("setup_event_tap_monitor (enable_cgeventtap_fallback={0}, preserve_display_brightness={1})",
+                                cgeventtap_fallback_enabled,
+                                preserve_display_brightness);
 
     // Keep only the latest requested configuration while the previous monitor
     // is stopping. This prevents old and new EventTaps from being active at the
     // same time when configuration changes arrive in quick succession.
-    pending_event_tap_monitor_configuration_ = cgeventtap_fallback_enabled;
+    pending_event_tap_monitor_configuration_ = std::make_pair(cgeventtap_fallback_enabled,
+                                                           preserve_display_brightness);
 
     if (event_tap_monitor_stopping_) {
       return;
@@ -1177,11 +1224,12 @@ private:
       return;
     }
 
-    auto cgeventtap_fallback_enabled = *pending_event_tap_monitor_configuration_;
+    auto [cgeventtap_fallback_enabled, preserve_display_brightness] = *pending_event_tap_monitor_configuration_;
     pending_event_tap_monitor_configuration_ = std::nullopt;
 
     event_tap_monitor_ = std::make_unique<event_tap_monitor>(
         cgeventtap_fallback_enabled,
+        preserve_display_brightness,
         post_event_to_virtual_devices_manipulator_->get_virtual_hid_keyboard_pressed_keys_manager(),
         post_event_to_virtual_devices_manipulator_->get_keyboard_suppression());
 
@@ -1289,9 +1337,10 @@ private:
 
   std::unique_ptr<event_tap_monitor> event_tap_monitor_;
   std::shared_ptr<bool> event_tap_monitor_lifetime_ = std::make_shared<bool>();
-  std::optional<bool> pending_event_tap_monitor_configuration_;
+  std::optional<std::pair<bool, bool>> pending_event_tap_monitor_configuration_;
   bool event_tap_monitor_stopping_ = false;
   std::optional<bool> last_caps_lock_state_;
+  std::optional<device_id> event_tap_keyboard_device_id_;
   std::unique_ptr<pqrs::osx::iokit_hid_manager> hid_manager_;
   std::unordered_map<device_id, pqrs::not_null_shared_ptr_t<device_grabber_details::entry>> entries_;
   std::unordered_set<device_id> temporarily_ignored_device_ids_;
@@ -1325,6 +1374,7 @@ private:
   std::unordered_map<device_id, std::unordered_set<momentary_switch_event>> physical_pressed_momentary_switch_events_;
 
   bool cgeventtap_fallback_enabled_ = false;
+  bool cgeventtap_fallback_preserve_display_brightness_ = false;
 
   mutable pqrs::spdlog::unique_filter logger_unique_filter_;
 };

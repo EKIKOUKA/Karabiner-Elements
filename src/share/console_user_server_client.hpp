@@ -15,7 +15,7 @@ public:
       : xpc_client({
             .client_name = "console_user_server_client",
             .service_name = constants::get_console_user_server_mach_service_name(),
-            .signing_identifier = "org.pqrs.Karabiner-Console-User-Server",
+            .signing_identifier = "org.pqrs.Karabiner-Console-User-Server.Dev",
         }) {
   }
 

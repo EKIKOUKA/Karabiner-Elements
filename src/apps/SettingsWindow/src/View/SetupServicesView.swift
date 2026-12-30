@@ -79,12 +79,12 @@ struct SetupServicesView: View {
 
           VStack(alignment: .leading, spacing: 0.0) {
             Label(
-              "Karabiner-Elements Non-Privileged Agents v3",
+              "Karabiner-Elements Dev Non-Privileged Agents v3",
               systemImage:
                 localServicesGuidanceContext.coreAgentsEnabled == true
                 ? "checkmark.circle.fill" : "circle")
             Label(
-              "Karabiner-Elements Privileged Daemons v3",
+              "Karabiner-Elements Dev Privileged Daemons v3",
               systemImage:
                 localServicesGuidanceContext.coreDaemonsEnabled == true
                 ? "checkmark.circle.fill" : "circle")

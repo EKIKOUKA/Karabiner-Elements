@@ -46,8 +46,8 @@ public:
               xpc::listener_options({
                   .common_parameters = {
                       .signing_requirement = get_shared_codesign_manager()->xpc_signing_requirement({
-                          "org.pqrs.Karabiner-CLI",
-                          "org.pqrs.Karabiner-Elements.Settings",
+                          "org.pqrs.Karabiner-CLI.Dev",
+                          "org.pqrs.Karabiner-Elements.Settings.Dev",
                           "org.pqrs.Karabiner-EventViewer",
                       }),
                       .max_message_size = constants::xpc_max_message_size,

@@ -131,9 +131,9 @@ private:
           case operation_type::accessibility_monitoring_changed: {
             const auto& monitoring = json.at("accessibility_monitoring");
             set_accessibility_monitoring({
-                .frontmost_application = monitoring.value("frontmost_application", true),
-                .focused_ui_element = monitoring.value("focused_ui_element", true),
-                .focused_window = monitoring.value("focused_window", true),
+                .frontmost_application = monitoring.value("frontmost_application", false),
+                .focused_ui_element = monitoring.value("focused_ui_element", false),
+                .focused_window = monitoring.value("focused_window", false),
             });
           } break;
 

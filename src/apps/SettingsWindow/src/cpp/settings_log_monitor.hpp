@@ -45,7 +45,7 @@ public:
     }
 
     std::vector<std::string> targets = {
-        "/var/log/karabiner/core_service.log",
+        "/var/log/karabiner-dev/core_service.log",
         "/var/log/karabiner/virtual_hid_device_service.log",
     };
     auto log_directory = krbn::constants::get_user_log_directory();

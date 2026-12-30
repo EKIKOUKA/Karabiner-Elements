@@ -21,3 +21,13 @@ clean:
 	$(MAKE) -C apps/Updater clean
 	$(MAKE) -C apps/localization clean
 	$(MAKE) -C bin/cli clean
+
+.PHONY: dev
+dev:
+	$(MAKE) -C apps/ServiceManager-Non-Privileged-Agents
+	$(MAKE) -C apps/ServiceManager-Privileged-Daemons
+	$(MAKE) -C apps/localization
+	$(MAKE) -C apps/CoreService
+	$(MAKE) -C apps/ConsoleUserServer
+	$(MAKE) -C apps/SettingsWindow
+	$(MAKE) -C bin/cli

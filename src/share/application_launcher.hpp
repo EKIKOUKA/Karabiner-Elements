@@ -11,12 +11,12 @@ public:
   }
 
   static void launch_settings() {
-    pqrs::osx::workspace::open_application_by_bundle_path("/Applications/Karabiner-Elements.app");
+    pqrs::osx::workspace::open_application_by_bundle_path("/Applications/Karabiner-Elements Dev.app");
   }
 
   static void launch_settings_without_activation() {
     pqrs::osx::workspace::open_application_by_bundle_path(
-        "/Applications/Karabiner-Elements.app",
+        "/Applications/Karabiner-Elements Dev.app",
         pqrs::osx::workspace::open_configuration{
             .activates = false,
         });
@@ -28,7 +28,7 @@ public:
 
   static void launch_uninstaller() {
     // Use nohup because uninstaller kill the Settings Window.
-    system("/usr/bin/nohup osascript '/Applications/Karabiner-Elements.app/Contents/Resources/uninstaller.applescript' >/dev/null 2>&1 &");
+    system("/usr/bin/nohup osascript '/Applications/Karabiner-Elements Dev.app/Contents/Resources/uninstaller.applescript' >/dev/null 2>&1 &");
   }
 };
 } // namespace krbn

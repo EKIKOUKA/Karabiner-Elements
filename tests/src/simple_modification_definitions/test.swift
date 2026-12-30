@@ -19,7 +19,7 @@ struct SimpleModificationDefinitionsTests {
       file: URL(fileURLWithPath: "../../../src/apps/localization/build/localizations.json"))
     let en = Locale(identifier: "en")
     let ja = Locale(identifier: "ja")
-    let zhHans = Locale(identifier: "zh-Hans")
+    let zhHant = Locale(identifier: "zh-Hant")
     let rows: [[String: Any]] = requiredValue(try JSONSerialization.jsonObject(with: data))
 
     // Every key referenced by the bundled picker definitions must have a translation.
@@ -28,7 +28,7 @@ struct SimpleModificationDefinitionsTests {
         if let key = row[field] as? String {
           precondition(catalog.strings[key]?["en"] != nil, "Missing translation: \(key)")
           precondition(
-            catalog.strings[key]?["zh-Hans"] != nil, "Missing zh-Hans translation: \(key)")
+            catalog.strings[key]?["zh-Hant"] != nil, "Missing zh-Hant translation: \(key)")
         }
       }
     }
@@ -65,12 +65,12 @@ struct SimpleModificationDefinitionsTests {
     precondition(capsLock == "settings.key_picker.key_code.caps_lock")
     precondition(AppLanguage.text(capsLock, locale: en, catalog: catalog) == "caps_lock")
     precondition(AppLanguage.text(capsLock, locale: ja, catalog: catalog) == "caps_lock")
-    precondition(AppLanguage.text(capsLock, locale: zhHans, catalog: catalog) == "大写锁定键（caps_lock）")
+    precondition(AppLanguage.text(capsLock, locale: zhHant, catalog: catalog) == "大寫鎖定鍵（caps_lock）")
 
     // Literal key names and unrecognized configuration JSON must remain readable.
     let letter = definitions.fromCategories.findLabel(jsonString: #"{"key_code":"a"}"#)
     precondition(letter == "a")
-    precondition(AppLanguage.text(letter, locale: zhHans, catalog: catalog) == "a")
+    precondition(AppLanguage.text(letter, locale: zhHant, catalog: catalog) == "a")
     let custom = #"{"key_code":"unknown_custom_key"}"#
     precondition(definitions.fromCategories.findLabel(jsonString: custom) == custom)
 

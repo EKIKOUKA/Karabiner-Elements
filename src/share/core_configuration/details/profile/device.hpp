@@ -73,6 +73,10 @@ public:
                                          disable_built_in_keyboard_if_exists_,
                                          false);
 
+    helper_values_.push_back_value<bool>("modify_events_via_cgeventtap",
+                                         modify_events_via_cgeventtap_,
+                                         false);
+
     helper_values_.push_back_value<double>("pointing_motion_xy_multiplier",
                                            pointing_motion_xy_multiplier_,
                                            1.0);
@@ -438,6 +442,13 @@ cos(radian) * m;
     coordinate_between_properties();
   }
 
+  [[nodiscard]] const bool& get_modify_events_via_cgeventtap() const {
+    return modify_events_via_cgeventtap_;
+  }
+  void set_modify_events_via_cgeventtap(bool value) {
+    modify_events_via_cgeventtap_ = value;
+  }
+
   [[nodiscard]] const double& get_pointing_motion_xy_multiplier() const {
     return pointing_motion_xy_multiplier_;
   }
@@ -761,6 +772,7 @@ private:
   bool ignore_vendor_events_;
   bool treat_as_built_in_keyboard_;
   bool disable_built_in_keyboard_if_exists_;
+  bool modify_events_via_cgeventtap_;
   double pointing_motion_xy_multiplier_;
   double pointing_motion_wheels_multiplier_;
   bool mouse_flip_x_;

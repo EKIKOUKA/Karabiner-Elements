@@ -7,10 +7,10 @@ all:
 	mkdir -p 'build/Release/Karabiner-Elements Privileged Daemons v3.app/Contents/Library/LaunchDaemons'
 	cp \
 		'../../../vendor/Karabiner-DriverKit-VirtualHIDDevice/files/LaunchDaemons/org.pqrs.service.daemon.Karabiner-VirtualHIDDevice-Daemon.plist' \
-		'build/Release/Karabiner-Elements Privileged Daemons v3.app/Contents/Library/LaunchDaemons/org.pqrs.service.daemon.Karabiner-VirtualHIDDevice-Daemon-v3.plist'
+		'build/Release/Karabiner-Elements Privileged Daemons v3.app/Contents/Library/LaunchDaemons/org.pqrs.service.daemon.Karabiner-VirtualHIDDevice-Daemon-v3-Dev.plist'
 	/usr/libexec/PlistBuddy \
-		-c 'Set :Label org.pqrs.service.daemon.Karabiner-VirtualHIDDevice-Daemon-v3' \
-		'build/Release/Karabiner-Elements Privileged Daemons v3.app/Contents/Library/LaunchDaemons/org.pqrs.service.daemon.Karabiner-VirtualHIDDevice-Daemon-v3.plist'
+		-c 'Set :Label org.pqrs.service.daemon.Karabiner-VirtualHIDDevice-Daemon-v3-Dev' \
+		'build/Release/Karabiner-Elements Privileged Daemons v3.app/Contents/Library/LaunchDaemons/org.pqrs.service.daemon.Karabiner-VirtualHIDDevice-Daemon-v3-Dev.plist'
 	cp LaunchDaemons/*.plist 'build/Release/Karabiner-Elements Privileged Daemons v3.app/Contents/Library/LaunchDaemons'
 
 clean:

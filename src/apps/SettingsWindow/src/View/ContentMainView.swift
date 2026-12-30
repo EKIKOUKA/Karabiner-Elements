@@ -107,7 +107,6 @@ struct ContentMainView: View {
     SidebarSection(
       title: "settings.sidebar.section.maintenance",
       items: [
-        .update,
         .misc,
         .uninstall,
         .expert,
@@ -290,8 +289,9 @@ struct ContentMainView: View {
     // Wait for both settings and translations before validating the saved selection.
     guard settings.configurationLoaded, !localization.catalog.strings.isEmpty else { return }
     let selected = settings.configuration.globalConfiguration.uiLanguage
-    if selected != "auto" && !AppLanguage.availableLanguages().contains(selected) {
-      settings.configuration.globalConfiguration.uiLanguage = "auto"
+    let supported = AppLanguage.supportedSelection(selected, in: localization.catalog.languages)
+    if supported != selected {
+      settings.configuration.globalConfiguration.uiLanguage = supported
     }
   }
 

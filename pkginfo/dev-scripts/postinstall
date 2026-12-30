@@ -1,0 +1,60 @@
+#!/bin/bash
+
+app='/Applications/Karabiner-Elements Dev.app'
+helpers="$app/Contents/Helpers"
+old_support='/Library/Application Support/org.pqrs/Karabiner-Elements-Dev'
+old_agents="$old_support/Karabiner-Elements Dev Non-Privileged Agents v2.app/Contents/MacOS/Karabiner-Elements Non-Privileged Agents v2"
+old_daemons="$old_support/Karabiner-Elements Dev Privileged Daemons v2.app/Contents/MacOS/Karabiner-Elements Privileged Daemons v2"
+new_agents="$helpers/Karabiner-Elements Non-Privileged Agents v3.app/Contents/MacOS/Karabiner-Elements Non-Privileged Agents v3"
+new_daemons="$helpers/Karabiner-Elements Privileged Daemons v3.app/Contents/MacOS/Karabiner-Elements Privileged Daemons v3"
+console_user=$(/usr/bin/stat -f '%Su' /dev/console)
+
+# Stop v2 system jobs even when there is no logged-in GUI user.
+for name in Karabiner-Core-Service-Dev Karabiner-VirtualHIDDevice-Daemon-Dev; do
+  /bin/launchctl bootout "system/org.pqrs.service.daemon.$name" 2>/dev/null || true
+done
+
+machine_id='/Library/Application Support/org.pqrs/tmp-dev/karabiner_machine_identifier.json'
+if [[ ! -f "$machine_id" ]]; then
+  /bin/mkdir -p -m 0755 "$(/usr/bin/dirname "$machine_id")"
+  printf '{"karabiner_machine_identifier":"krbn-%s"}\n' "$(/usr/bin/uuidgen)" > "$machine_id"
+  /bin/chmod 0644 "$machine_id"
+fi
+
+if [[ "$console_user" == root || "$console_user" == loginwindow ]]; then
+  exit 0
+fi
+console_uid=$(/usr/bin/id -u "$console_user") || exit 1
+
+as_console_user() {
+  /bin/launchctl asuser "$console_uid" /usr/bin/sudo -u "$console_user" "$@"
+}
+
+# Stop the v2 jobs before starting v3 so both builds cannot grab the same keyboard.
+if [[ -x "$old_agents" ]]; then
+  as_console_user "$old_agents" unregister-core-agents
+fi
+if [[ -x "$old_daemons" ]]; then
+  as_console_user "$old_daemons" unregister-core-daemons
+fi
+for name in Karabiner-Core-Service-rev2-Dev Karabiner-Console-User-Server-Dev; do
+  /bin/launchctl bootout "gui/$console_uid/org.pqrs.service.agent.$name" 2>/dev/null || true
+done
+
+/usr/bin/pkill -TERM -u "$console_uid" -f '^/Applications/Karabiner-Elements Dev[.]app/Contents/MacOS/Karabiner-Elements$' || true
+
+for manager in "$new_daemons" "$new_agents"; do
+  as_console_user "$manager" register-bundle
+done
+as_console_user "$new_daemons" register-core-daemons
+as_console_user "$new_agents" register-core-agents
+
+# Refresh already loaded v3 jobs after replacing the signed application.
+for name in Karabiner-Core-Service-v3-Dev Karabiner-VirtualHIDDevice-Daemon-v3-Dev; do
+  /bin/launchctl kickstart -k "system/org.pqrs.service.daemon.$name" 2>/dev/null || true
+done
+for name in Karabiner-Core-Service-v3-Dev Karabiner-Console-User-Server-v3-Dev; do
+  /bin/launchctl kickstart -k "gui/$console_uid/org.pqrs.service.agent.$name" 2>/dev/null || true
+done
+
+exit 0

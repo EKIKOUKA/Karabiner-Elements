@@ -7,4 +7,9 @@
 a.out
 pkgroot/
 build/
+/.tools
+/build-dev.log
+/.xcode-certificates.pem
+/.xcode-signing-identities.log
 tmp/
+xcuserdata/

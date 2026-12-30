@@ -23,7 +23,7 @@ public:
       : xpc_client({
             .client_name = "core_service_daemon_client",
             .service_name = constants::get_core_service_daemon_mach_service_name(),
-            .signing_identifier = "org.pqrs.Karabiner-Core-Service",
+            .signing_identifier = "org.pqrs.Karabiner-Core-Service.Dev",
             .privileged = true,
         }) {
   }

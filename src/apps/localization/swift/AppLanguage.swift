@@ -10,14 +10,28 @@ enum AppLanguage {
   }
 
   static func displayName(for language: String) -> String {
-    Locale(identifier: language).localizedString(forIdentifier: language) ?? language
+    if language == "zh-Hant" { return "台湾語" }
+    return Locale(identifier: language).localizedString(forIdentifier: language) ?? language
+  }
+
+  static func supportedSelection(_ selection: String, in languages: [String]) -> String {
+    if languages.contains(selection) { return selection }
+    if selection == "zh-Hans" && languages.contains("zh-Hant") { return "zh-Hant" }
+    return "auto"
   }
 
   static func locale(
     for selection: String, preferredLanguages: [String] = Locale.preferredLanguages,
     catalog: LocalizationCatalog = AppLanguage.catalog
   ) -> Locale {
-    let preferences = selection == "auto" || selection.isEmpty ? preferredLanguages : [selection]
+    let preferences: [String]
+    if selection == "auto" || selection.isEmpty {
+      preferences = preferredLanguages
+    } else if selection == "zh-Hans" && supportedSelection(selection, in: catalog.languages) == "zh-Hant" {
+      preferences = ["zh-Hant"]
+    } else {
+      preferences = [selection]
+    }
     // Use Foundation's language matching, including regional/script variants,
     // without loading any resource bundles. Unsupported preferences fall back to English.
     let language =

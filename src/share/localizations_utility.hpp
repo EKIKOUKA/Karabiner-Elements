@@ -11,13 +11,13 @@ namespace krbn::localizations_utility {
 inline constexpr size_t max_file_size = 64 * 1024 * 1024;
 
 inline constexpr auto source_file_path =
-    "/Applications/Karabiner-Elements.app/Contents/Resources/localizations.json";
+    "/Applications/Karabiner-Elements Dev.app/Contents/Resources/localizations.json";
 
-// /Library/Application Support/org.pqrs/Karabiner-Elements/localizations.json
+// /Library/Application Support/org.pqrs/Karabiner-Elements-Dev/localizations.json
 inline const auto destination_file_path =
     constants::get_system_application_support_karabiner_elements_directory() / "localizations.json";
 
-// /Library/Application Support/org.pqrs/Karabiner-Elements/localizations.source-version
+// /Library/Application Support/org.pqrs/Karabiner-Elements-Dev/localizations.source-version
 inline const auto source_version_file_path =
     constants::get_system_application_support_karabiner_elements_directory() / "localizations.source-version";
 

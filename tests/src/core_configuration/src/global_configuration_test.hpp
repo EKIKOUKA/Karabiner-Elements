@@ -13,9 +13,9 @@ void run_global_configuration_test() {
                                                                                    krbn::core_configuration::error_handling::strict);
       expect(global_configuration.get_ui_language() == "auto");
       expect(!global_configuration.to_json().contains("ui_language"));
-      expect(global_configuration.get_accessibility_monitoring().get_frontmost_application());
-      expect(global_configuration.get_accessibility_monitoring().get_focused_ui_element());
-      expect(global_configuration.get_accessibility_monitoring().get_focused_window());
+      expect(!global_configuration.get_accessibility_monitoring().get_frontmost_application());
+      expect(!global_configuration.get_accessibility_monitoring().get_focused_ui_element());
+      expect(!global_configuration.get_accessibility_monitoring().get_focused_window());
       expect(!global_configuration.to_json().contains("accessibility_monitoring"));
       expect(global_configuration.get_check_for_updates() == true);
       expect(global_configuration.get_show_in_menu_bar() == true);
@@ -45,24 +45,24 @@ void run_global_configuration_test() {
           nlohmann::json({
               {"accessibility_monitoring",
                {
-                   {"frontmost_application", false},
-                   {"focused_ui_element", false},
+                   {"frontmost_application", true},
+                   {"focused_ui_element", true},
                }},
           }),
           krbn::core_configuration::error_handling::strict);
 
       auto& accessibility_monitoring = global_configuration.get_accessibility_monitoring();
-      expect(!accessibility_monitoring.get_frontmost_application());
-      expect(!accessibility_monitoring.get_focused_ui_element());
-      expect(accessibility_monitoring.get_focused_window());
+      expect(accessibility_monitoring.get_frontmost_application());
+      expect(accessibility_monitoring.get_focused_ui_element());
+      expect(!accessibility_monitoring.get_focused_window());
       expect(global_configuration.to_json().at("accessibility_monitoring") ==
              nlohmann::json({
-                 {"frontmost_application", false},
-                 {"focused_ui_element", false},
+                 {"frontmost_application", true},
+                 {"focused_ui_element", true},
              }));
 
-      accessibility_monitoring.set_frontmost_application(true);
-      accessibility_monitoring.set_focused_ui_element(true);
+      accessibility_monitoring.set_frontmost_application(false);
+      accessibility_monitoring.set_focused_ui_element(false);
       expect(!global_configuration.to_json().contains("accessibility_monitoring"));
     }
 

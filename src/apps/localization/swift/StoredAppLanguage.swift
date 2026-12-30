@@ -47,8 +47,9 @@ struct StoredAppLanguage: ViewModifier {
 
   private func resetUnavailableLanguage() {
     guard !localization.catalog.strings.isEmpty else { return }
-    if selection != "auto" && !localization.catalog.languages.contains(selection) {
-      selection = "auto"
+    let supported = AppLanguage.supportedSelection(selection, in: localization.catalog.languages)
+    if supported != selection {
+      selection = supported
     }
   }
 }

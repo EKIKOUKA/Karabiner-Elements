@@ -149,6 +149,7 @@ public:
           changed |= apply_value<bool>(device_json, "ignore_vendor_events", [&](auto value) { device->set_ignore_vendor_events(value); });
           changed |= apply_value<bool>(device_json, "treat_as_built_in_keyboard", [&](auto value) { device->set_treat_as_built_in_keyboard(value); });
           changed |= apply_value<bool>(device_json, "disable_built_in_keyboard_if_exists", [&](auto value) { device->set_disable_built_in_keyboard_if_exists(value); });
+          changed |= apply_value<bool>(device_json, "modify_events_via_cgeventtap", [&](auto value) { device->set_modify_events_via_cgeventtap(value); });
           changed |= apply_value<double>(device_json, "pointing_motion_xy_multiplier", [&](auto value) { device->set_pointing_motion_xy_multiplier(value); });
           changed |= apply_value<double>(device_json, "pointing_motion_wheels_multiplier", [&](auto value) { device->set_pointing_motion_wheels_multiplier(value); });
           changed |= apply_value<bool>(device_json, "mouse_flip_x", [&](auto value) { device->set_mouse_flip_x(value); });

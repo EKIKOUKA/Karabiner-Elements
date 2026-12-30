@@ -216,6 +216,7 @@ private:
           {"ignore_vendor_events", device->get_ignore_vendor_events()},
           {"treat_as_built_in_keyboard", device->get_treat_as_built_in_keyboard()},
           {"disable_built_in_keyboard_if_exists", device->get_disable_built_in_keyboard_if_exists()},
+          {"modify_events_via_cgeventtap", device->get_modify_events_via_cgeventtap()},
           {"pointing_motion_xy_multiplier", device->get_pointing_motion_xy_multiplier()},
           {"pointing_motion_wheels_multiplier", device->get_pointing_motion_wheels_multiplier()},
           {"mouse_flip_x", device->get_mouse_flip_x()},

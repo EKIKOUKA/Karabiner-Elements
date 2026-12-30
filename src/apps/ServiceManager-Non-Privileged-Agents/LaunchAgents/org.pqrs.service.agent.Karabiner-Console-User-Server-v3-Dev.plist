@@ -3,17 +3,17 @@
 <plist version="1.0">
   <dict>
     <key>Label</key>
-    <string>org.pqrs.service.agent.Karabiner-Console-User-Server-v3</string>
+    <string>org.pqrs.service.agent.Karabiner-Console-User-Server-v3-Dev</string>
     <key>MachServices</key>
     <dict>
-      <key>org.pqrs.Karabiner-Console-User-Server</key>
+      <key>org.pqrs.Karabiner-Console-User-Server.Dev</key>
       <true/>
     </dict>
     <key>KeepAlive</key>
     <true/>
     <key>ProgramArguments</key>
     <array>
-      <string>/Applications/Karabiner-Elements.app/Contents/Helpers/Karabiner-Console-User-Server.app/Contents/MacOS/Karabiner-Console-User-Server</string>
+      <string>/Applications/Karabiner-Elements Dev.app/Contents/Helpers/Karabiner-Console-User-Server.app/Contents/MacOS/Karabiner-Console-User-Server</string>
     </array>
   </dict>
 </plist>

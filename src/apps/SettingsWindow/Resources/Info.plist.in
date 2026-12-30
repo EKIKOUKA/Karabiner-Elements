@@ -11,7 +11,9 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>$(PRODUCT_NAME)</string>
+    <string>Karabiner-Elements Dev</string>
+    <key>CFBundleDisplayName</key>
+    <string>Karabiner-Elements Dev</string>
     <key>CFBundlePackageType</key>
     <string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
     <key>CFBundleShortVersionString</key>
@@ -29,7 +31,7 @@
         <string>org.pqrs.Karabiner</string>
         <key>CFBundleURLSchemes</key>
         <array>
-          <string>karabiner</string>
+          <string>karabiner-dev</string>
         </array>
       </dict>
     </array>

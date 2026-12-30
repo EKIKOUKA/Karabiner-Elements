@@ -6,8 +6,8 @@
 
 namespace krbn::services_utility {
 
-static constexpr const char* daemons_path = "/Applications/Karabiner-Elements.app/Contents/Helpers/Karabiner-Elements Privileged Daemons v3.app/Contents/MacOS/Karabiner-Elements Privileged Daemons v3";
-static constexpr const char* agents_path = "/Applications/Karabiner-Elements.app/Contents/Helpers/Karabiner-Elements Non-Privileged Agents v3.app/Contents/MacOS/Karabiner-Elements Non-Privileged Agents v3";
+static constexpr const char* daemons_path = "/Applications/Karabiner-Elements Dev.app/Contents/Helpers/Karabiner-Elements Privileged Daemons v3.app/Contents/MacOS/Karabiner-Elements Privileged Daemons v3";
+static constexpr const char* agents_path = "/Applications/Karabiner-Elements Dev.app/Contents/Helpers/Karabiner-Elements Non-Privileged Agents v3.app/Contents/MacOS/Karabiner-Elements Non-Privileged Agents v3";
 
 inline std::optional<int> run_command(const char* path,
                                       std::string_view argument) {
@@ -66,7 +66,7 @@ inline void unregister_core_agents() {
 
 inline void restart_console_user_server_agent() {
   auto domain_target = pqrs::osx::launchctl::make_gui_domain_target();
-  auto service_name = pqrs::osx::launchctl::service_name("org.pqrs.service.agent.Karabiner-Console-User-Server-v3");
+  auto service_name = pqrs::osx::launchctl::service_name("org.pqrs.service.agent.Karabiner-Console-User-Server-v3-Dev");
 
   auto flags = pqrs::osx::launchctl::kickstart_flags::kill |
                pqrs::osx::launchctl::kickstart_flags::background;

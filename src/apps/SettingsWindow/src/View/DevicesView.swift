@@ -339,6 +339,19 @@ struct DevicesView: View {
             .switchToggleStyle()
             .fixedSize(horizontal: true, vertical: false)
 
+            if connectedDevice.isKeyboard && !connectedDevice.isBuiltInKeyboard {
+              Toggle(isOn: $deviceConfiguration.modifyEventsViaCgeventtap) {
+                AppLocalizedText("settings.devices.preserve_native_system_keys")
+              }
+              .switchToggleStyle(controlSize: .mini, font: .callout)
+              .disabled(!deviceConfiguration.modifyEvents)
+
+              AppLocalizedText("settings.devices.preserve_native_system_keys_hint")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
             if settings.configuration.globalConfiguration.enableCgeventtapFallback
               && !deviceConfiguration.modifyEvents
               && connectedDevice.isKeyboard

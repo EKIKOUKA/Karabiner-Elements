@@ -1,0 +1,156 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 71;
+	objects = {
+
+/* Begin PBXAggregateTarget section */
+		300000000000000000000001 /* Build Karabiner Dev */ = {
+			isa = PBXAggregateTarget;
+			buildConfigurationList = 600000000000000000000001 /* Build configuration list for PBXAggregateTarget "Build Karabiner Dev" */;
+			buildPhases = (
+				400000000000000000000001 /* Build */,
+			);
+			dependencies = (
+			);
+			name = "Build Karabiner Dev";
+			productName = "Build Karabiner Dev";
+		};
+/* End PBXAggregateTarget section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		200000000000000000000008 /* SettingsWindow */ = {isa = PBXFileSystemSynchronizedRootGroup; name = SettingsWindow; path = src/apps/SettingsWindow/src; sourceTree = SOURCE_ROOT; };
+		200000000000000000000009 /* Core Service C++ */ = {isa = PBXFileSystemSynchronizedRootGroup; name = "Core Service C++"; path = src/apps/CoreService/include; sourceTree = SOURCE_ROOT; };
+		20000000000000000000000A /* Core Service entry point */ = {isa = PBXFileSystemSynchronizedRootGroup; name = "Core Service entry point"; path = src/apps/CoreService/src; sourceTree = SOURCE_ROOT; };
+		20000000000000000000000B /* Core Service Swift */ = {isa = PBXFileSystemSynchronizedRootGroup; name = "Core Service Swift"; path = src/apps/CoreService/swift; sourceTree = SOURCE_ROOT; };
+		20000000000000000000000C /* Console User Server Swift */ = {isa = PBXFileSystemSynchronizedRootGroup; name = "Console User Server Swift"; path = src/apps/ConsoleUserServer/swift; sourceTree = SOURCE_ROOT; };
+		20000000000000000000000D /* Console User Server C++ */ = {isa = PBXFileSystemSynchronizedRootGroup; name = "Console User Server C++"; path = src/apps/ConsoleUserServer/include; sourceTree = SOURCE_ROOT; };
+		20000000000000000000000E /* Console User Server entry point */ = {isa = PBXFileSystemSynchronizedRootGroup; name = "Console User Server entry point"; path = src/apps/ConsoleUserServer/src; sourceTree = SOURCE_ROOT; };
+		20000000000000000000000F /* User Agents */ = {isa = PBXFileSystemSynchronizedRootGroup; name = "User Agents"; path = src/apps/ServiceManager-Non-Privileged-Agents/src; sourceTree = SOURCE_ROOT; };
+		200000000000000000000010 /* System Daemons */ = {isa = PBXFileSystemSynchronizedRootGroup; name = "System Daemons"; path = src/apps/ServiceManager-Privileged-Daemons/src; sourceTree = SOURCE_ROOT; };
+		200000000000000000000003 /* Shared C++ */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Shared C++"; path = src/share; sourceTree = SOURCE_ROOT; };
+		200000000000000000000004 /* CLI */ = {isa = PBXFileSystemSynchronizedRootGroup; name = CLI; path = src/bin/cli/src; sourceTree = SOURCE_ROOT; };
+		200000000000000000000005 /* Build Scripts */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = "Build Scripts"; path = scripts; sourceTree = SOURCE_ROOT; };
+		200000000000000000000006 /* Installer */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = Installer; path = pkginfo; sourceTree = SOURCE_ROOT; };
+		200000000000000000000007 /* Brightness tests */ = {isa = PBXFileSystemSynchronizedRootGroup; name = "Brightness tests"; path = tests/src/display_brightness_passthrough/src; sourceTree = SOURCE_ROOT; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXGroup section */
+		200000000000000000000002 /* Apps */ = {
+			isa = PBXGroup;
+			children = (
+				200000000000000000000008 /* SettingsWindow */,
+				200000000000000000000009 /* Core Service C++ */,
+				20000000000000000000000A /* Core Service entry point */,
+				20000000000000000000000B /* Core Service Swift */,
+				20000000000000000000000C /* Console User Server Swift */,
+				20000000000000000000000D /* Console User Server C++ */,
+				20000000000000000000000E /* Console User Server entry point */,
+				20000000000000000000000F /* User Agents */,
+				200000000000000000000010 /* System Daemons */,
+			);
+			name = Apps;
+			sourceTree = "<group>";
+		};
+		200000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				200000000000000000000002 /* Apps */,
+				200000000000000000000003 /* Shared C++ */,
+				200000000000000000000004 /* CLI */,
+				200000000000000000000005 /* Build Scripts */,
+				200000000000000000000006 /* Installer */,
+				200000000000000000000007 /* Brightness tests */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXProject section */
+		500000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					300000000000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = 600000000000000000000003 /* Build configuration list for PBXProject "Karabiner-Elements-Dev" */;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 200000000000000000000001;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				300000000000000000000001 /* Build Karabiner Dev */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		400000000000000000000001 /* Build */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = Build;
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"$SRCROOT/scripts/xcode-build.sh\" build\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		700000000000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		700000000000000000000003 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		600000000000000000000001 /* Build configuration list for PBXAggregateTarget "Build Karabiner Dev" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				700000000000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		600000000000000000000003 /* Build configuration list for PBXProject "Karabiner-Elements-Dev" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				700000000000000000000003 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 500000000000000000000001 /* Project object */;
+}

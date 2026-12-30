@@ -24,12 +24,12 @@ public:
   }
 
   [[nodiscard]] static const std::filesystem::path& get_system_application_support_karabiner_elements_directory() {
-    static auto path = get_system_application_support_root_directory() / "Karabiner-Elements";
+    static auto path = get_system_application_support_root_directory() / "Karabiner-Elements-Dev";
     return path;
   }
 
   [[nodiscard]] static const std::filesystem::path& get_tmp_directory() {
-    static auto path = std::filesystem::path("/Library/Application Support/org.pqrs/tmp");
+    static auto path = std::filesystem::path("/Library/Application Support/org.pqrs/tmp-dev");
     return path;
   }
 
@@ -48,11 +48,11 @@ public:
   }
 
   [[nodiscard]] static const char* get_core_service_daemon_mach_service_name() {
-    return "org.pqrs.Karabiner-Core-Service.daemon";
+    return "org.pqrs.Karabiner-Core-Service.daemon.Dev";
   }
 
   [[nodiscard]] static const char* get_console_user_server_mach_service_name() {
-    return "org.pqrs.Karabiner-Console-User-Server";
+    return "org.pqrs.Karabiner-Console-User-Server.Dev";
   }
 
   [[nodiscard]] static const std::filesystem::path& get_karabiner_machine_identifier_json_file_path() {
@@ -61,7 +61,7 @@ public:
   }
 
   [[nodiscard]] static const std::filesystem::path& get_system_configuration_directory() {
-    static auto path = std::filesystem::path("/Library/Application Support/org.pqrs/config");
+    static auto path = std::filesystem::path("/Library/Application Support/org.pqrs/config-dev");
     return path;
   }
 
@@ -94,7 +94,7 @@ public:
       }
 
       if (!directory.empty()) {
-        directory /= "karabiner";
+        directory /= "karabiner-dev";
       }
     }
 
@@ -120,7 +120,7 @@ public:
       }
 
       if (!directory.empty()) {
-        directory /= "karabiner";
+        directory /= "karabiner-dev";
       }
     }
 

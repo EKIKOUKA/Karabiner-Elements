@@ -413,9 +413,27 @@ public:
       return true;
     }
 
+    if (uses_cgeventtap_fallback()) {
+      return false;
+    }
+
     auto device = core_configuration_->get_selected_profile().get_device(device_properties_->get_device_identifiers());
     return !device_utility::determine_should_ignore_device(*device,
                                                            *device_properties_);
+  }
+
+  [[nodiscard]] bool uses_cgeventtap_fallback() const {
+    const auto& identifiers = device_properties_->get_device_identifiers();
+    if (temporarily_ignore_ || disabled_ ||
+        !identifiers.get_is_keyboard() ||
+        identifiers.get_is_virtual_device() ||
+        device_properties_->get_is_built_in_keyboard()) {
+      return false;
+    }
+
+    const auto device = core_configuration_->get_selected_profile().get_device(identifiers);
+    return device->get_modify_events_via_cgeventtap() &&
+           !device_utility::determine_should_ignore_device(*device, *device_properties_);
   }
 
 private:

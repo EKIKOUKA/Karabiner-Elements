@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+
+exec /usr/bin/xcrun xcodebuild "$@" \
+  'PRODUCT_NAME=$(TARGET_NAME)' \
+  'PRODUCT_MODULE_NAME=$(PRODUCT_NAME:c99extidentifier)'

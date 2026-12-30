@@ -3,11 +3,11 @@
 PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export PATH
 
-if ! '/Applications/Karabiner-Elements.app/Contents/Helpers/Karabiner-Elements Privileged Daemons v3.app/Contents/MacOS/Karabiner-Elements Privileged Daemons v3' unregister-core-daemons; then
+if ! '/Applications/Karabiner-Elements Dev.app/Contents/Helpers/Karabiner-Elements Privileged Daemons v3.app/Contents/MacOS/Karabiner-Elements Privileged Daemons v3' unregister-core-daemons; then
     exit 1
 fi
 
-bash '/Applications/Karabiner-Elements.app/Contents/Resources/uninstall_core.sh'
+bash '/Applications/Karabiner-Elements Dev.app/Contents/Resources/uninstall_core.sh'
 bash '/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/scripts/uninstall/remove_files.sh'
 
 # On macOS 13, SIGTERM may leave some processes running.

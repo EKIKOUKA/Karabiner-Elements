@@ -17,11 +17,11 @@ enum Subcommand: String {
 
 RunLoop.main.perform {
   let coreAgentPlistNames = [
-    "org.pqrs.service.agent.Karabiner-Core-Service-v3.plist",
+    "org.pqrs.service.agent.Karabiner-Core-Service-v3-Dev.plist",
     // unregisterCoreAgents may be invoked by Karabiner-Console-User-Server.
     // Unregistering its own service can terminate the caller before the operation completes,
     // so unregister Karabiner-Console-User-Server last.
-    "org.pqrs.service.agent.Karabiner-Console-User-Server-v3.plist",
+    "org.pqrs.service.agent.Karabiner-Console-User-Server-v3-Dev.plist",
   ]
 
   let coreAgents = coreAgentPlistNames.map {
@@ -29,7 +29,7 @@ RunLoop.main.perform {
   }
 
   let multitouchExtensionAgentService = SMAppService.agent(
-    plistName: "org.pqrs.service.agent.Karabiner-MultitouchExtension-v3.plist")
+    plistName: "org.pqrs.service.agent.Karabiner-MultitouchExtension-v3-Dev.plist")
 
   var allServices: [SMAppService] = []
   for s in coreAgents {

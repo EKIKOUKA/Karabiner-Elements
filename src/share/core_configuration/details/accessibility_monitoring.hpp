@@ -13,13 +13,13 @@ public:
       : json_(json) {
     helper_values_.push_back_value<bool>("frontmost_application",
                                          frontmost_application_,
-                                         true);
+                                         false);
     helper_values_.push_back_value<bool>("focused_ui_element",
                                          focused_ui_element_,
-                                         true);
+                                         false);
     helper_values_.push_back_value<bool>("focused_window",
                                          focused_window_,
-                                         true);
+                                         false);
 
     pqrs::json::requires_object(json, "json");
     helper_values_.update_value(json_, error_handling);

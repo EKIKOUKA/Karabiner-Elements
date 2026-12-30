@@ -693,7 +693,7 @@ final class Settings: ObservableObject {
 
     let url = URL(
       fileURLWithPath:
-        "/Applications/Karabiner-Elements.app/Contents/Resources/copy_current_profile_to_system_default_profile.applescript"
+        "/Applications/Karabiner-Elements Dev.app/Contents/Resources/copy_current_profile_to_system_default_profile.applescript"
     )
     guard let script = NSAppleScript(contentsOf: url, error: nil) else { return }
     script.executeAndReturnError(nil)
@@ -704,7 +704,7 @@ final class Settings: ObservableObject {
   func removeSystemDefaultProfile() {
     let url = URL(
       fileURLWithPath:
-        "/Applications/Karabiner-Elements.app/Contents/Resources/remove_system_default_profile.applescript"
+        "/Applications/Karabiner-Elements Dev.app/Contents/Resources/remove_system_default_profile.applescript"
     )
     guard let script = NSAppleScript(contentsOf: url, error: nil) else { return }
     script.executeAndReturnError(nil)

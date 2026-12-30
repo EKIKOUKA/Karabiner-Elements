@@ -6,15 +6,20 @@ struct LocalizationTests {
   static func main() throws {
     let source = URL(fileURLWithPath: CommandLine.arguments[1])
     let catalog = try LocalizationCatalog(file: source)
-    precondition(AppLanguage.availableLanguages(catalog: catalog) == ["en", "ja", "zh-Hans"])
+    let languages = AppLanguage.availableLanguages(catalog: catalog)
+    precondition(languages == ["en", "ja", "zh-Hant"])
+    precondition(AppLanguage.displayName(for: "zh-Hant") == "台湾語")
+    precondition(AppLanguage.supportedSelection("zh-Hans", in: languages) == "zh-Hant")
+    precondition(AppLanguage.supportedSelection("fr", in: languages) == "auto")
     let en = AppLanguage.locale(for: "en", catalog: catalog)
     let ja = AppLanguage.locale(for: "ja", catalog: catalog)
-    let zhHans = AppLanguage.locale(for: "zh-Hans", catalog: catalog)
+    let zhHant = AppLanguage.locale(for: "zh-Hans", catalog: catalog)
+    precondition(zhHant.identifier == "zh-Hant")
     precondition(
-      AppLanguage.locale(for: "auto", preferredLanguages: ["zh-Hans-CN"], catalog: catalog)
-        .identifier == "zh-Hans")
+      AppLanguage.locale(for: "auto", preferredLanguages: ["zh-TW"], catalog: catalog)
+        .identifier == "zh-Hant")
     precondition(
-      AppLanguage.text("menu_bar_extra.settings", locale: zhHans, catalog: catalog) == "设置…")
+      AppLanguage.text("menu_bar_extra.settings", locale: zhHant, catalog: catalog) == "設定…")
     precondition(
       AppLanguage.locale(for: "auto", preferredLanguages: ["ja-JP"], catalog: catalog).identifier
         == "ja")
@@ -78,10 +83,11 @@ struct LocalizationTests {
     let extendedURL = extendedSource.appendingPathComponent("general.json")
     var strings = catalog.strings
     // A language can appear under any key, and need not have every translation.
-    strings["test.literal"] = ["en": "100% %@ \n \"quoted\"", "fr": "Texte"]
+    strings["test.literal"] = ["en": "100% %@ \n \"quoted\"", "fr": "Texte", "zh-Hans": "简体中文"]
     for (language, translation) in [("pt-BR", "Ajustes…"), ("zh-Hant", "設定（繁體）")] {
       strings["menu_bar_extra.settings"]![language] = translation
     }
+    strings["test.fallback_for_added_languages"] = ["en": "English fallback"]
     try write(strings, to: extendedURL)
     let extended = try LocalizationCatalog(file: extendedURL)
     precondition(
@@ -96,8 +102,8 @@ struct LocalizationTests {
           == translation)
       precondition(
         AppLanguage.text(
-          "settings.expert.enable_cgeventtap_fallback", locale: locale, catalog: extended)
-          == "Enable CGEventTap fallback")
+          "test.fallback_for_added_languages", locale: locale, catalog: extended)
+          == "English fallback")
     }
     precondition(
       AppLanguage.locale(for: "auto", preferredLanguages: ["pt-BR"], catalog: extended).identifier

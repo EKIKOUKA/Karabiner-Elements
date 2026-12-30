@@ -58,7 +58,12 @@ struct LanguagePicker: NSViewRepresentable {
     context.coordinator.selection = $selection
     let identifiers = ["auto"] + languages
     let titles = identifiers.map {
-      $0 == "auto" ? localized("shared.language.auto") : AppLanguage.displayName(for: $0)
+      switch $0 {
+      case "auto": localized("shared.language.auto")
+      case "en": "🇺🇸 " + AppLanguage.displayName(for: $0)
+      case "zh-Hant": "🇹🇼 " + AppLanguage.displayName(for: $0)
+      default: AppLanguage.displayName(for: $0)
+      }
     }
     if button.itemArray.map({ $0.representedObject as? String }) != identifiers.map(Optional.some)
       || button.itemTitles != titles
@@ -67,7 +72,9 @@ struct LanguagePicker: NSViewRepresentable {
       for (identifier, title) in zip(identifiers, titles) {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         item.representedObject = identifier
-        item.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+        if identifier != "en" && identifier != "zh-Hant" {
+          item.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+        }
         button.menu?.addItem(item)
       }
     }
