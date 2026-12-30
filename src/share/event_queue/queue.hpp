@@ -7,6 +7,7 @@
 #include "manipulator/condition_expression_manager.hpp"
 #include "pointing_button_manager.hpp"
 #include <string_view>
+#include <utility>
 
 namespace krbn::event_queue {
 class queue {
@@ -20,7 +21,9 @@ public:
 
     events_.emplace_back(parameters);
 
-    apply_modifier_state(events_.back());
+    auto& entry = events_.back();
+    const bool changed = modifier_state_manager_.apply(entry);
+    entry.parameters_.press_tracking.set_modifier_suppression_changes_press(changed);
 
     const auto& event = parameters.event;
     auto event_type = parameters.event_type;
@@ -36,7 +39,8 @@ public:
                                                         : pointing_button_manager::active_pointing_button::type::decrease);
         pointing_button_manager::active_pointing_button active_pointing_button(type,
                                                                                e->get_usage_pair(),
-                                                                               device_id);
+                                                                               device_id,
+                                                                               entry.get_output_press_id());
         pointing_button_manager_.push_back_active_pointing_button(active_pointing_button);
       }
     }
@@ -121,18 +125,13 @@ public:
   }
 
   void push_back_entry(const entry& entry) {
-    emplace_back_entry({
-        .device_id = entry.get_device_id(),
-        .event_time_stamp = entry.get_event_time_stamp(),
-        .event = entry.get_event(),
-        .event_type = entry.get_event_type(),
-        .event_integer_value = entry.get_event_integer_value(),
-        .original_event = entry.get_original_event(),
-        .state = entry.get_state(),
-        .lazy = entry.get_lazy(),
-        .validity = entry.get_validity(),
-        .output_only_modifier = entry.get_output_only_modifier(),
-    });
+    emplace_back_entry(entry.make_parameters());
+  }
+
+  void push_back_entry_with_event(const entry& entry, const event& event) {
+    auto parameters = entry.make_parameters();
+    parameters.event = event;
+    emplace_back_entry(std::move(parameters));
   }
 
   void clear_events() {
@@ -163,8 +162,8 @@ public:
     return modifier_state_manager_.get_output_state();
   }
 
-  [[nodiscard]] modifier_flag_manager& get_output_modifier_flag_manager() {
-    return modifier_state_manager_.get_output_state();
+  void consume_output_sticky_caps_lock() {
+    modifier_state_manager_.consume_output_sticky_caps_lock();
   }
 
   [[nodiscard]] const modifier_flag_manager& get_regular_matching_modifier_flag_manager() const {
@@ -175,8 +174,60 @@ public:
     return modifier_state_manager_.make_modifier_flags_for_matching(entry);
   }
 
-  [[nodiscard]] std::unordered_set<modifier_flag> make_output_only_modifier_flags_for_manipulation(const entry& entry) const {
-    return modifier_state_manager_.make_output_only_modifier_flags_for_manipulation(entry);
+  [[nodiscard]] modifier_state_manager::input_modifier_flags make_input_modifier_flags(const entry& entry) const {
+    return modifier_state_manager_.make_input_modifier_flags(entry);
+  }
+
+  [[nodiscard]] auto find_regular_modifier_press(modifier_flag modifier, device_id preferred_device) const {
+    return modifier_state_manager_.find_regular_modifier_press(modifier, preferred_device);
+  }
+
+  [[nodiscard]] auto capture_output_only_modifier_presses(const std::unordered_set<modifier_flag>& modifiers,
+                                                          const output_press_origin& origin) const {
+    return modifier_state_manager_.capture_output_only_modifier_presses(modifiers, &origin);
+  }
+
+  [[nodiscard]] auto capture_output_only_modifier_presses(const std::unordered_set<modifier_flag>& modifiers,
+                                                          const entry* source) const {
+    if (source) {
+      return capture_output_only_modifier_presses(modifiers, output_press_origin::from_entry(*source));
+    }
+    return modifier_state_manager_.capture_output_only_modifier_presses(modifiers, nullptr);
+  }
+
+  [[nodiscard]] bool is_output_only_modifier_pressed(const modifier_state_manager::output_only_modifier_press& press) const {
+    return modifier_state_manager_.is_output_only_modifier_pressed(press);
+  }
+
+  [[nodiscard]] output_press_ids find_deferred_modifier_releases(
+      const entry& entry,
+      const std::unordered_set<modifier_flag>& modifiers) const {
+    return find_deferred_modifier_releases(output_press_origin::from_entry(entry),
+                                           modifiers);
+  }
+
+  [[nodiscard]] output_press_ids find_deferred_modifier_releases(
+      const output_press_origin& origin,
+      const std::unordered_set<modifier_flag>& modifiers) const {
+    return modifier_state_manager_.find_deferred_modifier_releases(origin,
+                                                                   modifiers);
+  }
+
+  [[nodiscard]] bool is_output_only_modifier_suspended(
+      device_id device,
+      const output_press_id& id,
+      const modifier_suppression_id& suppression_id) const {
+    return modifier_state_manager_.is_output_only_modifier_suspended(device,
+                                                                     id,
+                                                                     suppression_id);
+  }
+
+  [[nodiscard]] bool allows_rule_matching(const entry& entry) const {
+    return modifier_state_manager_.allows_rule_matching(entry);
+  }
+
+  [[nodiscard]] auto preview_generated_modifiers() const {
+    return modifier_state_manager::generated_modifier_preview(modifier_state_manager_);
   }
 
   // Apply the modifier portion of an entry without enqueueing it.
@@ -222,6 +273,21 @@ public:
 
   void increase_time_stamp_delay(absolute_time_duration value) {
     time_stamp_delay_ += value;
+  }
+
+  enum class output_time_stamp_position {
+    last_output,
+    next_output,
+  };
+
+  // Output writers increment their local offset after each event.
+  void advance_time_stamp_delay(absolute_time_duration next_output_offset,
+                                output_time_stamp_position position) {
+    if (next_output_offset > absolute_time_duration(0)) {
+      increase_time_stamp_delay(position == output_time_stamp_position::last_output
+                                    ? next_output_offset - absolute_time_duration(1)
+                                    : next_output_offset);
+    }
   }
 
   void sort_events() {

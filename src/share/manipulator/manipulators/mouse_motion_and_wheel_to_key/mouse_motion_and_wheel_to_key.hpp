@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../shared_event_sender.hpp"
+#include "../base.hpp"
 #include "krbn_notification_center.hpp"
 #include <algorithm>
 #include <array>
@@ -9,6 +9,7 @@
 #include <limits>
 #include <pqrs/dispatcher.hpp>
 #include <unordered_map>
+#include <utility>
 
 namespace krbn::manipulator::manipulators::mouse_motion_and_wheel_to_key {
 // Manipulation, environment updates and timer callbacks run on the shared dispatcher.
@@ -112,15 +113,12 @@ public:
     });
   }
 
-  [[nodiscard]] bool already_manipulated(const event_queue::entry&) override {
-    return false;
-  }
-
   manipulate_result manipulate(event_queue::entry& front_input_event,
                                const event_queue::queue& input_event_queue,
                                std::shared_ptr<event_queue::queue> output_event_queue,
                                absolute_time_point now,
-                               std::shared_ptr<const deferred_output_session> deferred_output_session = nullptr) override {
+                               pipeline_output_state&,
+                               std::shared_ptr<const pipeline_output_router> output_router = nullptr) override {
     if (!output_event_queue ||
         validity_ == validity::invalid) {
       windows_.clear();
@@ -195,13 +193,13 @@ public:
         it = windows_.emplace(front_input_event.get_device_id(),
                               pending_window{
                                   .deadline = when_now() + sampling_interval_,
+                                  .start_order = next_window_order_++,
                                   .condition_context = condition_context,
                                   .front_input_event = front_input_event,
-                                  .deferred_output_session = deferred_output_session,
-                                  .original_event = front_input_event.get_original_event(),
+                                  .output_router = output_router,
                                   .output = output_event_queue,
                                   .output_time_stamp = front_input_event.get_event_time_stamp().get_time_stamp() + pqrs::osx::chrono::make_absolute_time_duration(sampling_interval_),
-                                  .output_modifiers = std::move(output_modifiers),
+                                  .output_modifiers = pipeline_output_state::capture_modifier_snapshot(*output_event_queue, std::move(output_modifiers)),
                               })
                  .first;
       }
@@ -240,17 +238,12 @@ public:
           .event = event_queue::event(remaining),
           .event_type = front_input_event.get_event_type(),
           .event_integer_value = front_input_event.get_event_integer_value(),
-          .original_event = front_input_event.get_original_event(),
           .state = event_queue::state::manipulated,
           .lazy = front_input_event.get_lazy(),
       });
     }
 
     return manipulate_result::manipulated;
-  }
-
-  [[nodiscard]] bool active() const noexcept override {
-    return false;
   }
 
   [[nodiscard]] bool needs_virtual_hid_pointing() const noexcept override {
@@ -265,20 +258,17 @@ public:
     });
   }
 
-  void handle_device_keys_and_pointing_buttons_are_released_event(const event_queue::entry&,
-                                                                  event_queue::queue&) override {
-  }
-
   void handle_device_ungrabbed_event(device_id device_id,
                                      const event_queue::queue&,
                                      absolute_time_point) override {
-    windows_.erase(device_id);
+    stop_action_timers_for_device(device_id);
     cooldowns_.erase(device_id);
-    schedule();
   }
 
-  void handle_pointing_device_event_from_event_tap(const event_queue::entry&,
-                                                   event_queue::queue&) override {
+  void stop_action_timers_for_device(device_id device) override {
+    if (windows_.erase(device) != 0) {
+      schedule();
+    }
   }
 
   void set_validity(validity value) override {
@@ -319,13 +309,13 @@ private:
   };
   struct pending_window {
     pqrs::dispatcher::time_point deadline;
+    uint64_t start_order;
     conditions::condition_context condition_context;
     event_queue::entry front_input_event;
-    std::shared_ptr<const deferred_output_session> deferred_output_session;
-    event_queue::event original_event;
+    std::shared_ptr<const pipeline_output_router> output_router;
     std::weak_ptr<event_queue::queue> output;
     absolute_time_point output_time_stamp;
-    std::unordered_set<modifier_flag> output_modifiers;
+    pipeline_output_state::modifier_snapshot output_modifiers;
     int64_t x = 0;
     int64_t y = 0;
   };
@@ -352,16 +342,19 @@ private:
             scheduled_at_.reset();
 
             std::vector<pending_window> expired;
-            std::erase_if(windows_, [&](const auto& entry) {
-              if (entry.second.deadline <= when_now()) {
-                expired.push_back(entry.second);
-                return true;
-              }
-              return false;
-            });
+            std::erase_if(windows_,
+                          [&](const auto& entry) {
+                            if (entry.second.deadline <= when_now()) {
+                              expired.push_back(entry.second);
+                              return true;
+                            }
+                            return false;
+                          });
 
-            // A delayed callback can expire several windows at once.
-            std::ranges::sort(expired, {}, &pending_window::deadline);
+            // Preserve input order when several windows have the same deadline.
+            std::ranges::sort(expired, {}, [](const auto& window) {
+              return std::pair{window.deadline, window.start_order};
+            });
             for (const auto& window : expired) {
               if (post_window(window) && cooldown_ > std::chrono::milliseconds::zero()) {
                 cooldowns_[window.condition_context.device_id] = when_now() + cooldown_;
@@ -423,87 +416,34 @@ private:
       return false;
     }
 
-    const auto releases_deferred_modifiers =
-        std::ranges::any_of(fulfilled_to_events, [](const auto& to) {
-          if (!to->make_modifier_events().empty()) {
-            return true;
-          }
+    if (window.output_router && pipeline_output_state::starts_new_output(fulfilled_to_events)) {
+      window.output_router->post_deferred_modifier_key_up_events(window.front_input_event, *output);
+    }
 
-          if (auto event = to->get_event_definition().to_event()) {
-            if (deferred_output_session::releases_deferred_modifiers(*event)) {
-              return true;
-            }
-          }
-
-          return false;
-        });
-
-    auto modifiers_before_release = output->get_output_modifier_flag_manager().make_modifier_flags();
-    auto post_events = [&](event_queue::queue& queue) {
-      auto output_modifiers = window.output_modifiers;
-      auto modifiers_after_release = queue.get_output_modifier_flag_manager().make_modifier_flags();
-      for (auto modifier : modifiers_before_release) {
-        if (!modifiers_after_release.contains(modifier)) {
-          output_modifiers.erase(modifier);
-        }
-      }
-
-      event_queue::event_time_stamp time_stamp(window.output_time_stamp);
-      absolute_time_duration delay(0);
-      // Compute temporary changes with the shared modifier-state machinery,
-      // then emit them so both the queue and the virtual device see the
-      // captured state.
-      std::vector<modifier_flag_manager::active_modifier_flag> changes;
-      std::vector<modifier_flag_manager::active_modifier_flag> inverse_changes;
-      {
-        modifier_flag_manager::scoped_modifier_flags scoped(queue.get_output_modifier_flag_manager(),
-                                                            output_modifiers);
-        changes = scoped.get_scoped_active_modifier_flags();
-        inverse_changes = scoped.get_inverse_active_modifier_flags();
-      }
-
-      shared_event_sender::post_active_modifier_flags(changes,
-                                                      time_stamp,
-                                                      delay,
-                                                      window.original_event,
-                                                      queue);
-
-      bool emitted = false;
-
+    auto& queue = *output;
+    event_queue::event_time_stamp time_stamp(window.output_time_stamp);
+    absolute_time_duration delay(0);
+    bool emitted = false;
+    {
+      const auto press = std::make_shared<const event_queue::output_press>();
+      const pipeline_output_state::modifier_output_context context{
+          .device_id = window.condition_context.device_id,
+          .time_stamp = time_stamp,
+          .delay = delay,
+          .queue = queue,
+          .associated_output_id = press,
+      };
+      pipeline_output_state::scoped_modifier_snapshot modifiers(window.output_modifiers, context);
       // Wheel directions are evaluated independently, horizontal before
       // vertical.
       for (const auto& to : fulfilled_to_events) {
-        // post_tap leaves delay unchanged when the definition produces no
-        // event.
-        auto previous_delay = delay;
-        shared_event_sender::post_tap(*to,
-                                      window.condition_context.device_id,
-                                      time_stamp,
-                                      delay,
-                                      window.original_event,
-                                      queue);
-        emitted |= delay != previous_delay;
+        emitted |= pipeline_output_state::post_tap(*to, context);
       }
-
-      shared_event_sender::post_active_modifier_flags(inverse_changes,
-                                                      time_stamp,
-                                                      delay,
-                                                      window.original_event,
-                                                      queue);
-
-      queue.increase_time_stamp_delay(delay);
-      krbn_notification_center::get_instance().enqueue_input_event_arrived(*this);
-      return emitted;
-    };
-
-    if (window.deferred_output_session) {
-      return window.deferred_output_session->post(releases_deferred_modifiers,
-                                                  window.front_input_event,
-                                                  *output,
-                                                  post_events);
     }
 
-    return post_events(*output);
+    queue.advance_time_stamp_delay(delay, event_queue::queue::output_time_stamp_position::next_output);
+    krbn_notification_center::get_instance().enqueue_input_event_arrived(*this);
+    return emitted;
   }
 
   source source_ = source::none;
@@ -513,6 +453,7 @@ private:
   from_modifiers_definition from_modifiers_definition_;
   std::array<to_event_definitions, 4> to_;
   std::unordered_map<device_id, pending_window> windows_;
+  uint64_t next_window_order_ = 0;
   std::unordered_map<device_id, pqrs::dispatcher::time_point> cooldowns_;
   std::optional<pqrs::dispatcher::time_point> scheduled_at_;
 

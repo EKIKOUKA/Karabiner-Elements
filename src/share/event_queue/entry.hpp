@@ -4,103 +4,109 @@
 
 #include "event.hpp"
 #include "event_time_stamp.hpp"
+#include "output_press.hpp"
 #include "state.hpp"
 #include "types.hpp"
-#include <gsl/gsl>
+#include <pqrs/gsl.hpp>
 #include <pqrs/json.hpp>
+#include <utility>
+#include <variant>
 
 namespace krbn::event_queue {
 
 class entry final {
+  friend class queue;
+
 public:
   struct parameters final {
     krbn::device_id device_id{0};
     krbn::event_queue::event_time_stamp event_time_stamp;
     krbn::event_queue::event event;
     krbn::event_type event_type{krbn::event_type::key_down};
+    // Some HID events carry a value, such as the sum of buttons pressed on a foot pedal.
     std::optional<event_integer_value::value_t> event_integer_value;
-    krbn::event_queue::event original_event;
+    // Once an event is manipulated, it keeps that state across pipeline stages.
     krbn::event_queue::state state{krbn::event_queue::state::original};
+    // Apply modifier state now and let a later output event synchronize it to HID.
     bool lazy{false};
+    // A manipulator marks consumed input invalid for the rest of the stage.
     krbn::validity validity{krbn::validity::valid};
-    bool output_only_modifier{false};
+    // The input ended without a physical key-up.
+    bool interrupted{false};
+    // A vk_none output explicitly requests a report for its accompanying modifiers.
+    bool sync_hid_modifiers{false};
+    // Carries press identity, source devices, and modifier suppression state.
+    // Keep this field last and add new fields above it.
+    press_tracking_data press_tracking;
   };
 
   // Constructors
 
   explicit entry(const parameters& parameters)
-      : device_id_(parameters.device_id),
-        event_time_stamp_(parameters.event_time_stamp),
-        validity_(parameters.validity),
-        state_(parameters.state),
-        lazy_(parameters.lazy),
-        output_only_modifier_(parameters.output_only_modifier),
-        event_(parameters.event),
-        event_type_(parameters.event_type),
-        event_integer_value_(parameters.event_integer_value),
-        original_event_(parameters.original_event) {
+      : parameters_(parameters) {
+  }
+
+  entry(const entry& other)
+      : parameters_(other.make_parameters()) {
   }
 
   entry& operator=(const entry& other) {
-    device_id_ = other.device_id_;
-    event_time_stamp_ = other.event_time_stamp_;
-    validity_ = other.validity_;
-    state_ = other.state_;
-    lazy_ = other.lazy_;
-    output_only_modifier_ = other.output_only_modifier_;
-    event_ = other.event_;
-    event_type_ = other.event_type_;
-    event_integer_value_ = other.event_integer_value_;
-    original_event_ = other.original_event_;
+    auto parameters = other.make_parameters();
+    std::lock_guard<std::mutex> lock(mutex_);
+    parameters_ = std::move(parameters);
     return *this;
   }
 
-  entry(const entry& other) {
-    *this = other;
+  static entry make_from_json(const nlohmann::json& json) {
+    return entry(make_parameters_from_json(json));
   }
 
-  static entry make_from_json(const nlohmann::json& json) {
-    entry result(parameters{});
+  static parameters make_parameters_from_json(const nlohmann::json& json) {
+    parameters result;
 
     if (json.is_object()) {
       if (auto v = pqrs::json::find<uint32_t>(json, "device_id")) {
-        result.device_id_ = device_id(*v);
+        result.device_id = device_id(*v);
       }
 
       if (auto v = pqrs::json::find_json(json, "event_time_stamp")) {
-        result.event_time_stamp_ = event_time_stamp::make_from_json(v->value());
+        result.event_time_stamp = event_time_stamp::make_from_json(v->value());
       }
 
       if (auto v = pqrs::json::find<int>(json, "validity")) {
-        result.validity_ = static_cast<validity>(*v);
+        result.validity = static_cast<validity>(*v);
       }
 
       if (auto v = pqrs::json::find<state>(json, "state")) {
-        result.state_ = *v;
+        result.state = *v;
       }
 
       if (auto v = pqrs::json::find<bool>(json, "lazy")) {
-        result.lazy_ = *v;
+        result.lazy = *v;
       }
 
-      if (auto v = pqrs::json::find<bool>(json, "output_only_modifier")) {
-        result.output_only_modifier_ = *v;
+      if (auto v = pqrs::json::find<bool>(json, "interrupted")) {
+        result.interrupted = *v;
+      }
+
+      if (auto v = pqrs::json::find<bool>(json, "sync_hid_modifiers")) {
+        result.sync_hid_modifiers = *v;
+      }
+
+      if (pqrs::json::find<bool>(json, "output_only_modifier").value_or(false)) {
+        result.press_tracking = press_tracking_data::make_output_only_modifier_adjustment();
       }
 
       if (auto v = pqrs::json::find_json(json, "event")) {
-        result.event_ = event::make_from_json(v->value());
+        result.event = event::make_from_json(v->value());
       }
 
       if (auto v = pqrs::json::find_json(json, "event_type")) {
-        result.event_type_ = v->value().get<event_type>();
+        result.event_type = v->value().get<event_type>();
       }
 
       if (auto v = pqrs::json::find_json(json, "event_integer_value")) {
-        result.event_integer_value_ = v->value().get<event_integer_value::value_t>();
-      }
-
-      if (auto v = pqrs::json::find_json(json, "original_event")) {
-        result.original_event_ = event::make_from_json(v->value());
+        result.event_integer_value = v->value().get<event_integer_value::value_t>();
       }
     }
 
@@ -112,13 +118,13 @@ public:
   [[nodiscard]] device_id get_device_id() const {
     // We don't have to use mutex since there is not setter.
 
-    return device_id_;
+    return parameters_.device_id;
   }
 
   [[nodiscard]] const event_time_stamp& get_event_time_stamp() const {
     // We don't have to use mutex since there is not setter.
 
-    return event_time_stamp_;
+    return parameters_.event_time_stamp;
   }
 
   [[nodiscard]] event_time_stamp& get_event_time_stamp() {
@@ -128,67 +134,87 @@ public:
   [[nodiscard]] validity get_validity() const {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    return validity_;
+    return parameters_.validity;
   }
 
   void set_validity(validity value) {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    validity_ = value;
+    parameters_.validity = value;
   }
 
   [[nodiscard]] state get_state() const {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    return state_;
+    return parameters_.state;
   }
 
   void set_state(state value) {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    state_ = value;
+    parameters_.state = value;
   }
 
   [[nodiscard]] bool get_lazy() const {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    return lazy_;
+    return parameters_.lazy;
   }
 
   void set_lazy(bool value) {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    lazy_ = value;
+    parameters_.lazy = value;
+  }
+
+  [[nodiscard]] bool get_interrupted() const {
+    return parameters_.interrupted;
+  }
+
+  [[nodiscard]] bool get_sync_hid_modifiers() const {
+    return parameters_.sync_hid_modifiers;
   }
 
   [[nodiscard]] bool get_output_only_modifier() const {
-    // We don't have to use mutex since there is no setter.
+    return get_press_tracking().is_output_only_modifier();
+  }
 
-    return output_only_modifier_;
+  [[nodiscard]] const output_press_id& get_output_press_id() const {
+    return get_press_tracking().get_output_press_id();
+  }
+
+  [[nodiscard]] const press_tracking_data& get_press_tracking() const {
+    return parameters_.press_tracking;
+  }
+
+  [[nodiscard]] output_press_id get_associated_output_press_id() const {
+    return get_press_tracking().get_associated_output_press_id();
+  }
+
+  [[nodiscard]] const modifier_suppression_event* get_modifier_suppression() const {
+    return get_press_tracking().get_modifier_suppression();
+  }
+
+  [[nodiscard]] bool is_regular_modifier_suppression() const {
+    return get_modifier_suppression() && !get_output_only_modifier();
   }
 
   [[nodiscard]] const event& get_event() const {
     // We don't have to use mutex since there is not setter.
 
-    return event_;
+    return parameters_.event;
   }
 
   [[nodiscard]] event_type get_event_type() const {
     // We don't have to use mutex since there is not setter.
 
-    return event_type_;
+    return parameters_.event_type;
   }
 
   [[nodiscard]] std::optional<event_integer_value::value_t> get_event_integer_value() const {
     // We don't have to use mutex since there is not setter.
 
-    return event_integer_value_;
-  }
-
-  [[nodiscard]] const event& get_original_event() const {
-    // We don't have to use mutex since there is not setter.
-
-    return original_event_;
+    return parameters_.event_integer_value;
   }
 
   nlohmann::json to_json() const {
@@ -200,10 +226,15 @@ public:
         {"lazy", get_lazy()},
         {"event", get_event()},
         {"event_type", get_event_type()},
-        {"original_event", get_original_event()},
     });
     if (auto v = get_event_integer_value()) {
       json["event_integer_value"] = get_event_integer_value();
+    }
+    if (get_interrupted()) {
+      json["interrupted"] = true;
+    }
+    if (get_sync_hid_modifiers()) {
+      json["sync_hid_modifiers"] = true;
     }
     if (get_output_only_modifier()) {
       json["output_only_modifier"] = true;
@@ -217,11 +248,12 @@ public:
            get_validity() == other.get_validity() &&
            get_state() == other.get_state() &&
            get_lazy() == other.get_lazy() &&
+           get_interrupted() == other.get_interrupted() &&
+           get_sync_hid_modifiers() == other.get_sync_hid_modifiers() &&
            get_output_only_modifier() == other.get_output_only_modifier() &&
            get_event() == other.get_event() &&
            get_event_type() == other.get_event_type() &&
-           get_event_integer_value() == other.get_event_integer_value() &&
-           get_original_event() == other.get_original_event();
+           get_event_integer_value() == other.get_event_integer_value();
   }
 
   bool operator!=(const entry& other) const {
@@ -229,47 +261,12 @@ public:
   }
 
 private:
-  device_id device_id_;
-  event_time_stamp event_time_stamp_;
+  [[nodiscard]] parameters make_parameters() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return parameters_;
+  }
 
-  // Event will be marked invalid if it is changed by a manipulator.
-  // The validity flag will be reset each following manipulation stage.
-  //
-  // - simple modifiactions
-  // - complex modifications
-  // - fn function keys
-  // - post event to virtual devices
-  //
-  validity validity_;
-
-  // Event will be marked as state::manipulated if the event is posted by manipulator at least once.
-  // The state will be kept each above manipulation state.
-  state state_;
-
-  // If true, a modifier event updates the logical modifier state without
-  // immediately dispatching it to the virtual device. The state is dispatched
-  // when a following output event needs the current modifiers.
-  bool lazy_;
-
-  // True for generated modifiers that remain active only to preserve the
-  // modifiers of a repeating output key. They participate in downstream
-  // matching for output from the same source event, but are excluded from
-  // matching unrelated subsequent input.
-  bool output_only_modifier_;
-
-  event event_;
-  event_type event_type_;
-
-  // For events sent by devices that have pqrs::hid::usage::consumer::programmable_buttons,
-  // the integer_value can have a meaningful value.
-  // For example, with the VEC USB Footpedal INFINITY USB-3, all three foot switches send `button75`,
-  // but the integer_value changes depending on which switches are pressed.
-  // Specifically, each switch is assigned 1, 2, or 4,
-  // and the integer_value becomes the sum of the numbers for the pressed foot switches.
-  // We store the integer_value in event_integer_value_;
-  std::optional<event_integer_value::value_t> event_integer_value_;
-
-  event original_event_;
+  parameters parameters_;
   mutable std::mutex mutex_;
 };
 

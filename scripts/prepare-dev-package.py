@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package the Dev app with the VirtualHID driver pinned by v17.0.0."""
+"""Package the Dev app with the pinned VirtualHID driver."""
 
 import os
 from pathlib import Path

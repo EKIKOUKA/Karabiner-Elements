@@ -1,7 +1,9 @@
 #pragma once
 
 #include "types.hpp"
+#include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -10,7 +12,6 @@ namespace krbn {
 class modifier_flag_manager final {
 public:
 #include "modifier_flag_manager/active_modifier_flag.hpp"
-#include "modifier_flag_manager/scoped_modifier_flags.hpp"
 
   modifier_flag_manager(const modifier_flag_manager&) = delete;
 
@@ -71,13 +72,10 @@ public:
                                  std::end(active_modifier_flags_));
   }
 
-  void erase_caps_lock_sticky_modifier_flags() {
-    active_modifier_flags_.erase(std::remove_if(std::begin(active_modifier_flags_),
-                                                std::end(active_modifier_flags_),
-                                                [&](const active_modifier_flag& f) {
-                                                  return f.get_modifier_flag() == modifier_flag::caps_lock && f.sticky();
-                                                }),
-                                 std::end(active_modifier_flags_));
+  void erase_caps_lock_sticky_modifiers() {
+    std::erase_if(active_modifier_flags_, [](const auto& flag) {
+      return flag.get_modifier_flag() == modifier_flag::caps_lock && flag.sticky();
+    });
   }
 
   void erase_all_sticky_modifier_flags() {
@@ -94,29 +92,14 @@ public:
   }
 
   [[nodiscard]] bool is_pressed(modifier_flag modifier_flag) const {
-    int count = 0;
-    size_t size = 0;
-
-    int led_count = 0;
-
-    for (const auto& f : active_modifier_flags_) {
-      if (f.get_modifier_flag() == modifier_flag) {
-        if (f.led_lock()) {
-          led_count += f.get_count();
-        } else {
-          count += f.get_count();
-          ++size;
-        }
-      }
+    if (modifier_flag == modifier_flag::caps_lock) {
+      return caps_lock_matching_count() > 0;
     }
+    return is_pressed_for_hid(modifier_flag);
+  }
 
-    if (size == 0) {
-      // Use led lock if other flags do not exist.
-      return led_count > 0;
-    } else {
-      // Ignore led lock if other flags exist.
-      return count > 0;
-    }
+  [[nodiscard]] bool is_caps_lock_pressed_for_hid() const {
+    return is_pressed_for_hid(modifier_flag::caps_lock);
   }
 
   [[nodiscard]] const std::vector<active_modifier_flag>& get_active_modifier_flags() const {
@@ -183,18 +166,10 @@ public:
   std::unordered_set<modifier_flag> make_modifier_flags() const {
     std::unordered_set<modifier_flag> modifier_flags;
 
-    for (const auto& m : {
-             modifier_flag::caps_lock,
-             modifier_flag::left_control,
-             modifier_flag::left_shift,
-             modifier_flag::left_option,
-             modifier_flag::left_command,
-             modifier_flag::right_control,
-             modifier_flag::right_shift,
-             modifier_flag::right_option,
-             modifier_flag::right_command,
-             modifier_flag::fn,
-         }) {
+    if (is_pressed(modifier_flag::caps_lock)) {
+      modifier_flags.insert(modifier_flag::caps_lock);
+    }
+    for (auto m : regular_modifier_flags_) {
       if (is_pressed(m)) {
         modifier_flags.insert(m);
       }
@@ -203,7 +178,95 @@ public:
     return modifier_flags;
   }
 
+  [[nodiscard]] std::vector<active_modifier_flag> make_modifier_snapshot_changes(
+      const std::unordered_set<modifier_flag>& desired_flags) const {
+    modifier_flag_manager simulated;
+    simulated.active_modifier_flags_ = active_modifier_flags_;
+    std::vector<active_modifier_flag> changes;
+
+    for (auto modifier : regular_modifier_flags_) {
+      if (desired_flags.contains(modifier)) {
+        // An increase can balance a negative count before the modifier becomes pressed.
+        while (!simulated.is_pressed(modifier)) {
+          changes.emplace_back(active_modifier_flag::type::increase, modifier, device_id(0));
+          simulated.push_back_active_modifier_flag(changes.back());
+        }
+      } else if (is_pressed(modifier)) {
+        for (const auto& flag : active_modifier_flags_) {
+          if (flag.get_modifier_flag() == modifier) {
+            changes.emplace_back(flag.get_inverse_type(), modifier, device_id(0));
+          }
+        }
+      }
+    }
+
+    // Replay Caps Lock through matching counts so the LED and sticky state
+    // used by HID remain intact. Post these changes after the other modifiers.
+    const auto caps_lock = modifier_flag::caps_lock;
+    const auto count = caps_lock_matching_count();
+    const auto delta = desired_flags.contains(caps_lock) ? std::max(0, 1 - count) : -std::max(0, count);
+    const auto type = delta > 0 ? active_modifier_flag::type::increase : active_modifier_flag::type::decrease;
+    for (int i = 0; i < std::abs(delta); ++i) {
+      changes.emplace_back(type, caps_lock, device_id(0));
+    }
+
+    return changes;
+  }
+
 private:
+  static constexpr std::array regular_modifier_flags_{
+      modifier_flag::left_control,
+      modifier_flag::left_shift,
+      modifier_flag::left_option,
+      modifier_flag::left_command,
+      modifier_flag::right_control,
+      modifier_flag::right_shift,
+      modifier_flag::right_option,
+      modifier_flag::right_command,
+      modifier_flag::fn,
+  };
+
+  [[nodiscard]] int caps_lock_matching_count() const {
+    // A lit LED contributes one press. Matching changes can consume that
+    // press or supply additional Caps Lock presses without altering HID.
+    // A mandatory suppression lasts until the rule restores it, even if the
+    // LED turns off first. Its -1 can then cancel a new +1 from to.modifiers
+    // in the same matching state.
+    int count = is_caps_lock_pressed_for_hid() ? 1 : 0;
+    for (const auto& flag : active_modifier_flags_) {
+      if (flag.caps_lock_matching_override()) {
+        count += flag.get_count();
+      }
+    }
+    return count;
+  }
+
+  [[nodiscard]] bool is_pressed_for_hid(modifier_flag modifier_flag) const {
+    int count = 0;
+    size_t size = 0;
+
+    int led_count = 0;
+
+    for (const auto& f : active_modifier_flags_) {
+      if (f.get_modifier_flag() == modifier_flag && !f.caps_lock_matching_override()) {
+        if (f.led_lock()) {
+          led_count += f.get_count();
+        } else {
+          count += f.get_count();
+          ++size;
+        }
+      }
+    }
+
+    if (size == 0) {
+      // Use led lock if other flags do not exist.
+      return led_count > 0;
+    } else {
+      // Ignore led lock if other flags exist.
+      return count > 0;
+    }
+  }
+
   void erase_pairs() {
     for (size_t i1 = 0; i1 < active_modifier_flags_.size(); ++i1) {
       for (size_t i2 = i1 + 1; i2 < active_modifier_flags_.size(); ++i2) {

@@ -1,72 +1,102 @@
-[
-    // tab is not changed if flag_b off
+// Set flag_b on B down and clear it through key_up_value. Tab becomes Spacebar only
+// while B is held.
 
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 2 },
-        "event_type": "key_down",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" }, "validity": true
-    },
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 4 },
-        "event_type": "key_up",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" }, "validity": true
-    },
+{
+    "000-rules": [
+        [
+            {
+                "description": "b -> flag_b (new style)",
+                "type": "basic",
+                "from": { "key_code": "b" },
+                "to": [
+                    {
+                        "set_variable": {
+                            "name": "flag_b",
+                            "value": 1,
+                            "key_up_value": 0
+                        }
+                    }
+                ]
+            },
+            {
+                "description": "tab -> spacebar if flag_b on",
+                "type": "basic",
+                "from": { "key_code": "tab" },
+                "to": [{ "key_code": "spacebar" }],
+                "conditions": [{ "name": "flag_b", "type": "variable_if", "value": 1 }]
+            }
+        ]
+    ],
+    "001-events": [
+        // tab is not changed if flag_b off
 
-    // set flag_b
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 2 },
+            "event_type": "key_down",
+            "lazy": false, "validity": true
+        },
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 4 },
+            "event_type": "key_up",
+            "lazy": false, "validity": true
+        },
 
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "b" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 6 },
-        "event_type": "key_down",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "b" }, "type": "momentary_switch_event" }, "validity": true
-    },
+        // set flag_b
 
-    // tab -> spacebar
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "b" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 6 },
+            "event_type": "key_down",
+            "lazy": false, "validity": true
+        },
 
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 8 },
-        "event_type": "key_down",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" }, "validity": true
-    },
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 10 },
-        "event_type": "key_up",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" }, "validity": true
-    },
+        // tab -> spacebar
 
-    // unset flag_b
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 8 },
+            "event_type": "key_down",
+            "lazy": false, "validity": true
+        },
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 10 },
+            "event_type": "key_up",
+            "lazy": false, "validity": true
+        },
 
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "b" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 12 },
-        "event_type": "key_up",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "b" }, "type": "momentary_switch_event" }, "validity": true
-    },
+        // unset flag_b
 
-    // tab is not changed if flag_b off
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "b" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 12 },
+            "event_type": "key_up",
+            "lazy": false, "validity": true
+        },
 
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 14 },
-        "event_type": "key_down",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" }, "validity": true
-    },
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 16 },
-        "event_type": "key_up",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" }, "validity": true
-    }
-]
+        // tab is not changed if flag_b off
+
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 14 },
+            "event_type": "key_down",
+            "lazy": false, "validity": true
+        },
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 16 },
+            "event_type": "key_up",
+            "lazy": false, "validity": true
+        }
+    ]
+}

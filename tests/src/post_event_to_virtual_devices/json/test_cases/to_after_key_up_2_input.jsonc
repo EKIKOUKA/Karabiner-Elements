@@ -1,37 +1,67 @@
-[
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "left_shift" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 2 },
-        "event_type": "key_down",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "left_shift" }, "type": "momentary_switch_event" }, "validity": true
-    },
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 4 },
-        "event_type": "key_down",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" }, "validity": true
-    },
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 6 },
-        "event_type": "key_down",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" }, "validity": true
-    },
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 8 },
-        "event_type": "key_up",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" }, "validity": true
-    },
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 10 },
-        "event_type": "key_up",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" }, "validity": true
-    }
-]
+// Map Shift+F1 to F2 and tap Tab before releasing F1. Verify that Tab sees restored
+// Shift while F2 is held, and that the after-release Escape posts without Shift.
+
+{
+    "000-rules": [
+        [
+            {
+                "description": "left_shift+f1 -> f2 (escape)",
+                "from": {
+                    "key_code": "f1",
+                    "modifiers": {
+                        "mandatory": ["left_shift"],
+                        "optional": ["any"]
+                    }
+                },
+                "to": [
+                    {
+                        "key_code": "f2"
+                    }
+                ],
+                "to_after_key_up": [
+                    {
+                        "key_code": "escape"
+                    }
+                ],
+                "type": "basic"
+            }
+        ]
+    ],
+    "001-events": [
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "left_shift" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 2 },
+            "event_type": "key_down",
+            "lazy": false, "validity": true
+        },
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 4 },
+            "event_type": "key_down",
+            "lazy": false, "validity": true
+        },
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 6 },
+            "event_type": "key_down",
+            "lazy": false, "validity": true
+        },
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "tab" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 8 },
+            "event_type": "key_up",
+            "lazy": false, "validity": true
+        },
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 10 },
+            "event_type": "key_up",
+            "lazy": false, "validity": true
+        }
+    ]
+}

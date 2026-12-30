@@ -29,22 +29,31 @@ public:
     set_caps_lock_led,
     mouse_key,
     sticky_modifier,
+    caps_lock_matching_modifier,
     software_function,
     stop_keyboard_repeat,
     // virtual events (passive)
     device_keys_and_pointing_buttons_are_released,
+    cgeventtap_fallback_secure_input_started,
     device_grabbed,
     device_ungrabbed,
     caps_lock_state_changed,
     pointing_device_event_from_event_tap,
+    scroll_event_from_event_tap,
     frontmost_application_changed,
     input_source_changed,
     system_preferences_properties_changed,
     virtual_hid_devices_state_changed,
   };
 
+  enum class released_device_output {
+    release,
+    preserve,
+  };
+
   using value_t = std::variant<momentary_switch_event,                                   // For type::momentary_switch_event
                                pointing_motion,                                          // For type::pointing_motion
+                               bool,                                                     // For Caps Lock modifier changes and Secure Event Input cleanup
                                int64_t,                                                  // For type::caps_lock_state_changed
                                std::string,                                              // For shell_command
                                nlohmann::json,                                           // For send_user_command
@@ -60,6 +69,8 @@ public:
                                pqrs::not_null_shared_ptr_t<device_properties>,           // For device_grabbed
                                pqrs::osx::system_preferences::properties,                // For system_preferences_properties_changed
                                virtual_hid_devices_state,                                // For virtual_hid_devices_state_changed
+                               released_device_output,                                   // For device_keys_and_pointing_buttons_are_released
+                               std::optional<momentary_switch_event>,                    // For type::pointing_device_event_from_event_tap
                                std::monostate>;                                          // For virtual events
 
   event() = default;
@@ -76,6 +87,9 @@ public:
             result.value_ = value.get<momentary_switch_event>();
           } else if (key == "pointing_motion") {
             result.value_ = value.get<pointing_motion>();
+          } else if (key == "caps_lock_modifier" ||
+                     key == "caps_lock_matching_modifier") {
+            result.value_ = value.get<bool>();
           } else if (key == "caps_lock_state_changed") {
             result.value_ = value.get<int64_t>();
           } else if (key == "shell_command") {
@@ -106,8 +120,27 @@ public:
             result.value_ = value.get<virtual_hid_devices_state>();
           }
         }
+        if (result.type_ == type::device_keys_and_pointing_buttons_are_released) {
+          result.value_ = pqrs::json::find<bool>(json, "preserve_held_output").value_or(false)
+                              ? released_device_output::preserve
+                              : released_device_output::release;
+        }
+        if (result.type_ == type::cgeventtap_fallback_secure_input_started) {
+          result.value_ = pqrs::json::find<bool>(json, "has_pending_input").value_or(false);
+        }
       }
     } catch (...) {
+    }
+
+    if (result.type_ == type::pointing_device_event_from_event_tap) {
+      if (const auto* button = result.get_if<momentary_switch_event>();
+          button && button->pointing_button()) {
+        return make_pointing_device_event_from_event_tap_event(*button);
+      }
+      return make_pointing_device_event_from_event_tap_event();
+    }
+    if (result.type_ == type::scroll_event_from_event_tap) {
+      return make_scroll_event_from_event_tap_event();
     }
 
     return result;
@@ -217,11 +250,34 @@ public:
         }
         break;
 
-      case type::stop_keyboard_repeat:
+      case type::caps_lock_matching_modifier:
+        if (auto v = get_caps_lock_matching_modifier()) {
+          json[to_c_string(type_)] = *v;
+        }
+        break;
+
       case type::device_keys_and_pointing_buttons_are_released:
+        if (preserves_held_output()) {
+          json["preserve_held_output"] = true;
+        }
+        break;
+
+      case type::cgeventtap_fallback_secure_input_started:
+        if (secure_input_has_pending_input()) {
+          json["has_pending_input"] = true;
+        }
+        break;
+
+      case type::pointing_device_event_from_event_tap:
+        if (const auto* button = get_pointing_button_from_event_tap()) {
+          json["momentary_switch_event"] = *button;
+        }
+        break;
+
+      case type::scroll_event_from_event_tap:
+      case type::stop_keyboard_repeat:
       case type::device_grabbed:
       case type::device_ungrabbed:
-      case type::pointing_device_event_from_event_tap:
         break;
     }
 
@@ -296,6 +352,13 @@ public:
     return make_sticky_modifier_event(std::make_pair(modifier_flag, type));
   }
 
+  static event make_caps_lock_matching_modifier_event(bool pressed) {
+    event e;
+    e.type_ = type::caps_lock_matching_modifier;
+    e.value_ = pressed;
+    return e;
+  }
+
   static event make_software_function_event(const software_function& value) {
     event e;
     e.type_ = type::software_function;
@@ -307,8 +370,33 @@ public:
     return make_virtual_event(type::stop_keyboard_repeat);
   }
 
-  static event make_device_keys_and_pointing_buttons_are_released_event() {
-    return make_virtual_event(type::device_keys_and_pointing_buttons_are_released);
+  static event make_device_keys_and_pointing_buttons_are_released_event(
+      released_device_output output = released_device_output::release) {
+    event e;
+    e.type_ = type::device_keys_and_pointing_buttons_are_released;
+    e.value_ = output;
+    return e;
+  }
+
+  [[nodiscard]] bool preserves_held_output() const {
+    const auto* output = get_if<released_device_output>();
+    return output && *output == released_device_output::preserve;
+  }
+
+  static event make_cgeventtap_fallback_secure_input_started_event(bool has_pending_input = false) {
+    auto e = make_virtual_event(type::cgeventtap_fallback_secure_input_started);
+    e.value_ = has_pending_input;
+    return e;
+  }
+
+  [[nodiscard]] bool secure_input_has_pending_input() const {
+    const auto* pending = get_if<bool>();
+    return type_ == type::cgeventtap_fallback_secure_input_started && pending && *pending;
+  }
+
+  [[nodiscard]] bool interrupts_device_input() const {
+    return type_ == type::device_ungrabbed ||
+           type_ == type::cgeventtap_fallback_secure_input_started;
   }
 
   static event make_device_grabbed_event(pqrs::not_null_shared_ptr_t<device_properties> device_properties) {
@@ -329,8 +417,23 @@ public:
     return e;
   }
 
-  static event make_pointing_device_event_from_event_tap_event() {
-    return make_virtual_event(type::pointing_device_event_from_event_tap);
+  static event make_pointing_device_event_from_event_tap_event(
+      std::optional<momentary_switch_event> button = std::nullopt) {
+    auto result = make_virtual_event(type::pointing_device_event_from_event_tap);
+    // Keep observed buttons separate from ordinary input that updates queue state.
+    result.value_ = button;
+    return result;
+  }
+
+  static event make_scroll_event_from_event_tap_event() {
+    return make_virtual_event(type::scroll_event_from_event_tap);
+  }
+
+  [[nodiscard]] const momentary_switch_event* get_pointing_button_from_event_tap() const {
+    if (const auto* button = get_if<std::optional<momentary_switch_event>>(); button && *button) {
+      return &button->value();
+    }
+    return nullptr;
   }
 
   static event make_frontmost_application_changed_event(const application& application) {
@@ -454,6 +557,15 @@ public:
     return std::nullopt;
   }
 
+  [[nodiscard]] std::optional<bool> get_caps_lock_matching_modifier() const {
+    if (type_ == type::caps_lock_matching_modifier) {
+      if (auto pressed = get_if<bool>()) {
+        return *pressed;
+      }
+    }
+    return std::nullopt;
+  }
+
   [[nodiscard]] std::optional<application> get_frontmost_application() const {
     try {
       if (type_ == type::frontmost_application_changed) {
@@ -504,13 +616,16 @@ private:
       TO_C_STRING(set_caps_lock_led);
       TO_C_STRING(mouse_key);
       TO_C_STRING(sticky_modifier);
+      TO_C_STRING(caps_lock_matching_modifier);
       TO_C_STRING(software_function);
       TO_C_STRING(stop_keyboard_repeat);
       TO_C_STRING(device_keys_and_pointing_buttons_are_released);
+      TO_C_STRING(cgeventtap_fallback_secure_input_started);
       TO_C_STRING(device_grabbed);
       TO_C_STRING(device_ungrabbed);
       TO_C_STRING(caps_lock_state_changed);
       TO_C_STRING(pointing_device_event_from_event_tap);
+      TO_C_STRING(scroll_event_from_event_tap);
       TO_C_STRING(frontmost_application_changed);
       TO_C_STRING(input_source_changed);
       TO_C_STRING(system_preferences_properties_changed);
@@ -540,13 +655,19 @@ private:
     TO_TYPE(set_caps_lock_led);
     TO_TYPE(mouse_key);
     TO_TYPE(sticky_modifier);
+    TO_TYPE(caps_lock_matching_modifier);
+    if (t == "caps_lock_modifier") {
+      return type::caps_lock_matching_modifier;
+    }
     TO_TYPE(software_function);
     TO_TYPE(stop_keyboard_repeat);
     TO_TYPE(device_keys_and_pointing_buttons_are_released);
+    TO_TYPE(cgeventtap_fallback_secure_input_started);
     TO_TYPE(device_grabbed);
     TO_TYPE(device_ungrabbed);
     TO_TYPE(caps_lock_state_changed);
     TO_TYPE(pointing_device_event_from_event_tap);
+    TO_TYPE(scroll_event_from_event_tap);
     TO_TYPE(frontmost_application_changed);
     TO_TYPE(input_source_changed);
     TO_TYPE(system_preferences_properties_changed);

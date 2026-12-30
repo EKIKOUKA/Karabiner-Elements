@@ -1,9 +1,30 @@
-[
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 2 },
-        "event_type": "key_down",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" }, "validity": true
-    }
-]
+// Press F1 mapped to F2 without a repeat setting. Only F2 down is posted, allowing the
+// host to repeat the held key.
+
+{
+    "000-rules": [
+        [
+            {
+                "description": "f1 -> f2",
+                "type": "basic",
+                "from": {
+                    "key_code": "f1"
+                },
+                "to": [
+                    {
+                        "key_code": "f2"
+                    }
+                ]
+            }
+        ]
+    ],
+    "001-events": [
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 2 },
+            "event_type": "key_down",
+            "lazy": false, "validity": true
+        }
+    ]
+}

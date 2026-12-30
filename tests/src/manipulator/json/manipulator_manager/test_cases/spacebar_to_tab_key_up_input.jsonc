@@ -1,9 +1,29 @@
-[
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "spacebar" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 100 },
-        "event_type": "key_up",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "spacebar" }, "type": "momentary_switch_event" }, "valid": true
-    }
-]
+// Pass through an unmatched Spacebar release when there was no press to start the Tab
+// remap.
+
+{
+    "000-rules": [
+        [
+            {
+                "type": "basic",
+                "from": {
+                    "key_code": "spacebar"
+                },
+                "to": [
+                    {
+                        "key_code": "tab"
+                    }
+                ]
+            }
+        ]
+    ],
+    "001-events": [
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "spacebar" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 100 },
+            "event_type": "key_up",
+            "lazy": false, "valid": true
+        }
+    ]
+}

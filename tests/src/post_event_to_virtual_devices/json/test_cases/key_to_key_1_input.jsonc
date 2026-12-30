@@ -1,16 +1,41 @@
-[
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 2 },
-        "event_type": "key_down",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" }, "validity": true
-    },
-    {
-        "device_id": 1,
-        "event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" },
-        "event_time_stamp": { "time_stamp": 4 },
-        "event_type": "key_up",
-        "lazy": false, "original_event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" }, "validity": true
-    }
-]
+// Remap F1 to F2 and verify that both transitions are posted for F2.
+
+{
+    "000-rules": [
+        [
+            {
+                "description": "f1 -> f2 (key to key)",
+                "type": "basic",
+                "from": {
+                    "key_code": "f1",
+                    "modifiers": {
+                        "mandatory": [],
+                        "optional": ["any"]
+                    }
+                },
+                "to": [
+                    {
+                        "key_code": "f2",
+                        "modifiers": []
+                    }
+                ]
+            }
+        ]
+    ],
+    "001-events": [
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 2 },
+            "event_type": "key_down",
+            "lazy": false, "validity": true
+        },
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "f1" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 4 },
+            "event_type": "key_up",
+            "lazy": false, "validity": true
+        }
+    ]
+}

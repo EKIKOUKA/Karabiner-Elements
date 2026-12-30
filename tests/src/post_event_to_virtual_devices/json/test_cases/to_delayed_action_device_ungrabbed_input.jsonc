@@ -1,0 +1,81 @@
+// Disconnect a device unrelated to the pending delayed action and let B fire. In the
+// second sequence, a queued X before the source disconnect can still cancel the action
+// and emit C.
+
+{
+    "000-rules": [
+        [
+            {
+                "type": "basic",
+                "from": { "simultaneous": [{ "key_code": "x" }, { "key_code": "y" }] },
+                "to": [{ "key_code": "z" }]
+            }
+        ],
+        [
+            {
+                "type": "basic",
+                "from": { "key_code": "a" },
+                "to_delayed_action": {
+                    "to_if_invoked": [{ "key_code": "b" }],
+                    "to_if_canceled": [{ "key_code": "c" }]
+                }
+            }
+        ]
+    ],
+    "001-events": [
+        // Disconnecting another device leaves the action pending.
+        {
+            "device_id": 1,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "a"}},
+            "event_time_stamp": {"time_stamp": 100},
+            "event_type": "key_down"
+        },
+        {
+            "device_id": 1,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "a"}},
+            "event_time_stamp": {"time_stamp": 130},
+            "event_type": "key_up"
+        },
+        {
+            "device_id": 2,
+            "event": {"type": "device_ungrabbed"},
+            "event_time_stamp": {"time_stamp": 200},
+            "event_type": "single"
+        },
+        {"action": "invoke_dispatcher", "time_stamp": 700},
+        // The upstream wait holds the disconnect event past the timer deadline.
+        // The earlier X still runs the canceled branch when it leaves the queue.
+        {
+            "device_id": 1,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "a"}},
+            "event_time_stamp": {"time_stamp": 900},
+            "event_type": "key_down"
+        },
+        {
+            "device_id": 1,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "a"}},
+            "event_time_stamp": {"time_stamp": 930},
+            "event_type": "key_up"
+        },
+        {
+            "device_id": 2,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "x"}},
+            "event_time_stamp": {"time_stamp": 1380},
+            "event_type": "key_down"
+        },
+        {
+            "device_id": 1,
+            "event": {"type": "device_ungrabbed"},
+            "event_time_stamp": {"time_stamp": 1390},
+            "event_type": "single"
+        },
+        {"action": "invoke_dispatcher", "time_stamp": 1410},
+        {"action": "manipulate", "time_stamp": 1440},
+        {
+            "device_id": 2,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "x"}},
+            "event_time_stamp": {"time_stamp": 1450},
+            "event_type": "key_up"
+        }
+    ]
+}

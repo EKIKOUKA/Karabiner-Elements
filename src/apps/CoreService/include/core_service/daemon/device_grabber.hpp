@@ -9,6 +9,7 @@
 #include "device_grabber_details/entry.hpp"
 #include "device_grabber_details/fn_function_keys_manipulator_manager.hpp"
 #include "device_grabber_details/simple_modifications_manipulator_manager.hpp"
+#include "event_queue/input_press_tracker.hpp"
 #include "event_tap_utility.hpp"
 #include "filesystem_utility.hpp"
 #include "hid_keyboard_caps_lock_led_state_manager.hpp"
@@ -341,7 +342,7 @@ public:
                                              it->second->get_device_name());
                   logger_unique_filter_.reset();
 
-                  physical_pressed_momentary_switch_events_.erase(device_id);
+                  input_press_tracker_.erase_device(device_id);
                   post_device_ungrabbed_event(device_id);
 
                   update_virtual_hid_pointing();
@@ -389,7 +390,7 @@ public:
             // Unregister device
             //
 
-            physical_pressed_momentary_switch_events_.erase(device_id);
+            input_press_tracker_.erase_device(device_id);
             hat_switch_converter::get_global_hat_switch_converter()->erase_device(device_id);
             if (event_tap_keyboard_device_id_ == device_id) {
               event_tap_keyboard_device_id_.reset();
@@ -425,25 +426,14 @@ public:
             // As a result, for keys that were pressed before entering secure event input, we cannot receive key_up,
             // and key repeat can continue unexpectedly.
             //
-            // Therefore, when using CGEventTap, we must release all keys pressed on the virtual device
-            // when secure event input becomes enabled.
+            // Let the pipeline end the affected CGEventTap presses and release their virtual HID output.
 
-            if (!cgeventtap_fallback_enabled_) {
+            if (!enabled || !cgeventtap_fallback_enabled_) {
               return;
             }
 
-            if (enabled) {
-              logger::get_logger()->info("secure event input is enabled: release all pressed keys");
-              post_device_keys_and_pointing_buttons_are_released_event();
-              physical_pressed_momentary_switch_events_.clear();
-
-              if (post_event_to_virtual_devices_manipulator_) {
-                post_event_to_virtual_devices_manipulator_->get_key_event_dispatcher().clear_pressed_modifier_flags();
-
-                post_event_to_virtual_devices_manipulator_->async_release_virtual_hid_keyboard_pressed_keys(
-                    virtual_hid_device_service_client_);
-              }
-            }
+            logger::get_logger()->info("secure event input is enabled: release pressed CGEventTap keys");
+            interrupt_cgeventtap_fallback_input();
           });
         },
         [this] {
@@ -618,7 +608,6 @@ public:
             .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
             .event = event,
             .event_type = t,
-            .original_event = event,
             .state = event_queue::state::virtual_event,
         });
         merged_input_event_queue_->push_back_entry(entry);
@@ -636,7 +625,6 @@ public:
           .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
           .event = event,
           .event_type = event_type::single,
-          .original_event = event,
           .state = event_queue::state::virtual_event,
       });
 
@@ -654,7 +642,6 @@ public:
           .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
           .event = event,
           .event_type = event_type::single,
-          .original_event = event,
           .state = event_queue::state::virtual_event,
       });
 
@@ -673,7 +660,6 @@ public:
           .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
           .event = event,
           .event_type = event_type::single,
-          .original_event = event,
           .state = event_queue::state::virtual_event,
       });
 
@@ -691,7 +677,6 @@ public:
           .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
           .event = event,
           .event_type = event_type::single,
-          .original_event = event,
           .state = event_queue::state::virtual_event,
       });
 
@@ -806,9 +791,10 @@ private:
 
       for (const auto& e : *event_queue_entries) {
         if (!entry.get_disabled() && entry.seized()) {
-          if (unbalanced_momentary_switch_event(e->get_device_id(),
-                                                e->get_event(),
-                                                e->get_event_type())) {
+          const auto press = track_input_press(e->get_device_id(),
+                                               e->get_event(),
+                                               e->get_event_type());
+          if (!press) {
             continue;
           }
 
@@ -818,8 +804,8 @@ private:
               .event = e->get_event(),
               .event_type = e->get_event_type(),
               .event_integer_value = e->get_event_integer_value(),
-              .original_event = e->get_original_event(),
               .state = e->get_state(),
+              .press_tracking = *press,
           });
 
           merged_input_event_queue_->push_back_entry(qe);
@@ -843,7 +829,7 @@ private:
         device_grabber_details::resolve_event_tap_keyboard_device_id(entries_);
     if (event_tap_keyboard_device_id_ != resolved_device_id) {
       if (event_tap_keyboard_device_id_) {
-        physical_pressed_momentary_switch_events_.erase(*event_tap_keyboard_device_id_);
+        input_press_tracker_.erase_device(*event_tap_keyboard_device_id_);
         post_device_ungrabbed_event(*event_tap_keyboard_device_id_);
       }
       if (resolved_device_id) {
@@ -853,9 +839,8 @@ private:
     }
 
     const auto source_device_id = resolved_device_id.value_or(device_id(0));
-    if (unbalanced_momentary_switch_event(source_device_id,
-                                          event,
-                                          event_type)) {
+    const auto press = track_input_press(source_device_id, event, event_type);
+    if (!press) {
       return;
     }
 
@@ -864,8 +849,8 @@ private:
         .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
         .event = event,
         .event_type = event_type,
-        .original_event = event,
         .state = event_queue::state::original,
+        .press_tracking = *press,
     });
 
     merged_input_event_queue_->push_back_entry(entry);
@@ -880,7 +865,6 @@ private:
         .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
         .event = event,
         .event_type = event_type::single,
-        .original_event = event,
         .state = event_queue::state::virtual_event,
     });
 
@@ -890,13 +874,11 @@ private:
   }
 
   void post_device_ungrabbed_event(device_id device_id) {
-    auto event = event_queue::event::make_device_ungrabbed_event();
     event_queue::entry entry({
         .device_id = device_id,
         .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
-        .event = event,
+        .event = manipulator_managers_connector_.prepare_device_ungrabbed(device_id),
         .event_type = event_type::single,
-        .original_event = event,
         .state = event_queue::state::virtual_event,
     });
 
@@ -905,18 +887,19 @@ private:
     krbn_notification_center::get_instance().enqueue_input_event_arrived(*this);
   }
 
-  void post_device_keys_and_pointing_buttons_are_released_event() {
-    auto event = event_queue::event::make_device_keys_and_pointing_buttons_are_released_event();
-    event_queue::entry entry({
-        .device_id = device_id(0),
-        .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
-        .event = event,
-        .event_type = event_type::single,
-        .original_event = event,
-        .state = event_queue::state::virtual_event,
-    });
-
-    merged_input_event_queue_->push_back_entry(entry);
+  void interrupt_cgeventtap_fallback_input() {
+    // Both Secure Event Input and disabling the fallback can swallow key-up
+    // events. Use the same pipeline boundary to release only CGEventTap input.
+    const auto device = event_tap_keyboard_device_id_.value_or(device_id(0));
+    input_press_tracker_.push_cgeventtap_fallback_secure_input_started(
+        *merged_input_event_queue_,
+        {
+            .device_id = device,
+            .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
+            .event = manipulator_managers_connector_.prepare_cgeventtap_fallback_secure_input_started(device),
+            .event_type = event_type::single,
+            .state = event_queue::state::virtual_event,
+        });
 
     krbn_notification_center::get_instance().enqueue_input_event_arrived(*this);
   }
@@ -928,7 +911,6 @@ private:
         .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
         .event = event,
         .event_type = event_type::single,
-        .original_event = event,
         .state = event_queue::state::virtual_event,
     });
 
@@ -1179,6 +1161,10 @@ private:
                                 cgeventtap_fallback_enabled_,
                             cgeventtap_fallback_preserve_display_brightness_);
 
+    if (!value) {
+      interrupt_cgeventtap_fallback_input();
+    }
+
     async_grab_devices();
   }
 
@@ -1237,13 +1223,11 @@ private:
     event_tap_monitor_->set_virtual_hid_keyboard_is_iso(t == pqrs::osx::iokit_keyboard_type::iso);
 
     event_tap_monitor_->pointing_device_event_arrived.connect([this](auto&& event_type, auto&& event) {
-      auto e = event_queue::event::make_pointing_device_event_from_event_tap_event();
       event_queue::entry entry({
           .device_id = device_id(0),
           .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
-          .event = e,
+          .event = event,
           .event_type = event_type,
-          .original_event = event,
           .state = event_queue::state::virtual_event,
       });
 
@@ -1285,39 +1269,19 @@ private:
   // still treated as pressed. If we push such unbalanced events into merged_input_event_queue_,
   // downstream state can become inconsistent and cause stuck keys or re-entry loops.
   // Therefore we have to drop unbalanced momentary switch events before queue insertion.
-  bool unbalanced_momentary_switch_event(device_id device_id,
-                                         const event_queue::event& event,
-                                         event_type event_type) {
-    auto& pressed_momentary_switch_events = physical_pressed_momentary_switch_events_[device_id];
-
-    if (auto mse = event.template get_if<momentary_switch_event>()) {
-      if (!mse->valid()) {
-        return false;
-      }
-
-      switch (event_type) {
-        case event_type::key_down:
-          if (pressed_momentary_switch_events.contains(*mse)) {
-            logger::get_logger()->info("drop duplicated momentary switch key_down before merged_input_event_queue insertion");
-            return true;
-          }
-          pressed_momentary_switch_events.insert(*mse);
-          break;
-
-        case event_type::key_up:
-          if (!pressed_momentary_switch_events.contains(*mse)) {
-            logger::get_logger()->info("drop unmatched momentary switch key_up before merged_input_event_queue insertion");
-            return true;
-          }
-          pressed_momentary_switch_events.erase(*mse);
-          break;
-
-        case event_type::single:
-          break;
+  [[nodiscard]] std::optional<event_queue::output_press_id> track_input_press(
+      device_id device,
+      const event_queue::event& event,
+      event_type type) {
+    auto press = input_press_tracker_.track(device, event, type);
+    if (!press) {
+      if (type == event_type::key_down) {
+        logger::get_logger()->info("drop duplicated momentary switch key_down before merged_input_event_queue insertion");
+      } else {
+        logger::get_logger()->info("drop unmatched momentary switch key_up before merged_input_event_queue insertion");
       }
     }
-
-    return false;
+    return press;
   }
 
   std::weak_ptr<console_user_server_peer> weak_console_user_server_peer_;
@@ -1371,7 +1335,7 @@ private:
   std::shared_ptr<manipulator::manipulators::post_event_to_virtual_devices::post_event_to_virtual_devices> post_event_to_virtual_devices_manipulator_;
   std::shared_ptr<manipulator::manipulator_manager> post_event_to_virtual_devices_manipulator_manager_;
   std::shared_ptr<event_queue::queue> posted_event_queue_;
-  std::unordered_map<device_id, std::unordered_set<momentary_switch_event>> physical_pressed_momentary_switch_events_;
+  event_queue::input_press_tracker input_press_tracker_;
 
   bool cgeventtap_fallback_enabled_ = false;
   bool cgeventtap_fallback_preserve_display_brightness_ = false;

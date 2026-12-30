@@ -1,0 +1,138 @@
+// Queue a source disconnect behind earlier A and mouse motion. The disconnect stops
+// their timers, while an earlier X can still run A's canceled branch. A fresh A press
+// can start a new timer.
+
+{
+    "000-rules": [
+        [
+            {
+                "type": "basic",
+                "from": {
+                    "simultaneous": [{ "key_code": "p" }, { "key_code": "q" }],
+                    "simultaneous_options": { "detect_key_down_uninterruptedly": true }
+                },
+                "to": [{ "key_code": "z" }]
+            },
+            {
+                "type": "basic",
+                "from": { "key_code": "p" }
+            },
+            {
+                "type": "basic",
+                "from": { "simultaneous": [{ "key_code": "x" }, { "key_code": "y" }] },
+                "to": [{ "key_code": "z" }],
+                "parameters": { "basic.simultaneous_threshold_milliseconds": 1000 }
+            },
+            {
+                "type": "basic",
+                "from": { "key_code": "a" },
+                "to_if_held_down": [{ "key_code": "h" }],
+                "to_delayed_action": {
+                    "to_if_invoked": [{ "key_code": "b" }],
+                    "to_if_canceled": [{ "key_code": "c" }]
+                }
+            },
+            {
+                "type": "mouse_motion_to_scroll",
+                "conditions": [{ "type": "variable_if", "name": "scroll_mode", "value": 1 }],
+                "options": { "momentum_scroll_enabled": false }
+            },
+            {
+                "type": "mouse_motion_and_wheel_to_key",
+                "from": { "source": "xy" },
+                "to": { "right": [{ "key_code": "right_arrow" }] }
+            }
+        ],
+        [
+            {
+                "type": "mouse_motion_and_wheel_to_key",
+                "from": { "source": "horizontal_wheel" },
+                "to": {}
+            }
+        ]
+    ],
+    "001-events": [
+        // P holds the queue until after the disconnect. A and the mouse
+        // motion then start timers while X still waits.
+        {
+            "device_id": 3,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "p"}},
+            "event_time_stamp": {"time_stamp": 100},
+            "event_type": "key_down"
+        },
+        {
+            "device_id": 1,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "a"}},
+            "event_time_stamp": {"time_stamp": 110},
+            "event_type": "key_down"
+        },
+        {
+            "device_id": 1,
+            "event": {"type": "pointing_motion", "pointing_motion": {"x": 20, "y": 0, "vertical_wheel": 0, "horizontal_wheel": 0}},
+            "event_time_stamp": {"time_stamp": 115},
+            "event_type": "single"
+        },
+        {
+            "device_id": 1,
+            "event": {"type": "set_variable", "set_variable": {"name": "scroll_mode", "value": 1}},
+            "event_time_stamp": {"time_stamp": 116},
+            "event_type": "key_down"
+        },
+        {
+            "device_id": 1,
+            "event": {"type": "pointing_motion", "pointing_motion": {"x": 0, "y": 400, "vertical_wheel": 0, "horizontal_wheel": 0}},
+            "event_time_stamp": {"time_stamp": 117},
+            "event_type": "single"
+        },
+        // The downstream rule discards mouse 2's horizontal scroll.
+        // A vertical scroll here would come from mouse 1's queued motion.
+        {
+            "device_id": 2,
+            "event": {"type": "pointing_motion", "pointing_motion": {"x": 1, "y": 0, "vertical_wheel": 0, "horizontal_wheel": 0}},
+            "event_time_stamp": {"time_stamp": 118},
+            "event_type": "single"
+        },
+        {
+            "device_id": 2,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "x"}},
+            "event_time_stamp": {"time_stamp": 120},
+            "event_type": "key_down"
+        },
+        {
+            "device_id": 1,
+            "event": {"type": "device_ungrabbed"},
+            "event_time_stamp": {"time_stamp": 130},
+            "event_type": "single"
+        },
+        {"action": "manipulate", "time_stamp": 151},
+        {"action": "invoke_dispatcher", "time_stamp": 700},
+        // X precedes the disconnect and can still use the canceled branch.
+        {"action": "manipulate", "time_stamp": 1121},
+        {
+            "device_id": 2,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "x"}},
+            "event_time_stamp": {"time_stamp": 1140},
+            "event_type": "key_up"
+        },
+        {
+            "device_id": 3,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "p"}},
+            "event_time_stamp": {"time_stamp": 1150},
+            "event_type": "key_up"
+        },
+        // A fresh press after cleanup can still run its delayed action.
+        {
+            "device_id": 1,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "a"}},
+            "event_time_stamp": {"time_stamp": 1200},
+            "event_type": "key_down"
+        },
+        {
+            "device_id": 1,
+            "event": {"type": "momentary_switch_event", "momentary_switch_event": {"key_code": "a"}},
+            "event_time_stamp": {"time_stamp": 1210},
+            "event_type": "key_up"
+        },
+        {"action": "invoke_dispatcher", "time_stamp": 1800}
+    ]
+}

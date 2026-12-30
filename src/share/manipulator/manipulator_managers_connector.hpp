@@ -7,6 +7,7 @@
 #include "manipulator/manipulator_manager.hpp"
 #include <mutex>
 #include <pqrs/gsl.hpp>
+#include <unordered_set>
 
 namespace krbn::manipulator {
 class manipulator_managers_connector final {
@@ -33,17 +34,29 @@ public:
 
     void manipulate(absolute_time_point now,
                     pqrs::not_null_shared_ptr_t<const core_configuration::core_configuration> core_configuration,
-                    std::shared_ptr<const manipulators::deferred_output_session> deferred_output_session) const {
+                    std::shared_ptr<const pipeline_output_router> output_router,
+                    std::unordered_set<device_id>& queued_interruptions) const {
       if (auto manipulator_manager = weak_manipulator_manager_.lock()) {
-        while (true) {
-          auto processed = manipulator_manager->manipulate(weak_input_event_queue_,
-                                                           weak_output_event_queue_,
-                                                           now,
-                                                           core_configuration,
-                                                           deferred_output_session);
-          if (!processed) {
-            break;
+        while (manipulator_manager->manipulate(weak_input_event_queue_,
+                                               weak_output_event_queue_,
+                                               now,
+                                               core_configuration,
+                                               output_router)) {
+        }
+
+        if (auto queue = weak_input_event_queue_.lock()) {
+          for (const auto& entry : queue->get_entries()) {
+            if (entry.get_validity() == validity::valid &&
+                entry.get_event().interrupts_device_input()) {
+              queued_interruptions.insert(entry.get_device_id());
+            }
           }
+        }
+        // Queued input can start an action timer after the interruption was
+        // prepared. Stop timers in this stage and downstream while the
+        // interruption waits behind earlier input.
+        for (auto device : queued_interruptions) {
+          manipulator_manager->stop_action_timers_for_device(device);
         }
       }
     }
@@ -86,6 +99,25 @@ public:
       return std::nullopt;
     }
 
+    [[nodiscard]] bool has_input_to_interrupt(device_id device) const {
+      const auto output = weak_output_event_queue_.lock();
+      if (auto manager = weak_manipulator_manager_.lock(); manager && manager->has_input_to_interrupt(device, output.get())) {
+        return true;
+      }
+      if (auto queue = weak_input_event_queue_.lock()) {
+        return std::ranges::any_of(queue->get_entries(), [device](const event_queue::entry& entry) {
+          if (entry.get_validity() == validity::invalid ||
+              !entry.get_event().get_if<momentary_switch_event>() ||
+              entry.get_event_type() == event_type::single) {
+            return false;
+          }
+          const auto sources = entry.get_press_tracking().get_source_devices();
+          return sources ? sources->contains(device) : entry.get_device_id() == device;
+        });
+      }
+      return false;
+    }
+
     std::weak_ptr<manipulator_manager> weak_manipulator_manager_;
     std::weak_ptr<event_queue::queue> weak_input_event_queue_;
     std::weak_ptr<event_queue::queue> weak_output_event_queue_;
@@ -118,59 +150,22 @@ public:
                   pqrs::not_null_shared_ptr_t<const core_configuration::core_configuration> core_configuration) const {
     std::lock_guard<std::mutex> lock(connections_mutex_);
 
-    for (std::size_t current_index = 0; current_index < connections_.size(); ++current_index) {
-      struct group final {
-        manipulators::deferred_output_session::callbacks callbacks;
-        std::vector<std::weak_ptr<event_queue::queue>> skipped_output_queues;
+    std::vector<pipeline_output_router::stage> stages;
+    stages.reserve(connections_.size());
+    std::unordered_set<device_id> queued_interruptions;
+    for (const auto& connection : connections_) {
+      pipeline_output_router::stage stage{
+          .output_queue = connection.get_weak_output_event_queue(),
       };
-
-      std::vector<group> groups;
-
-      for (std::size_t owner_index = 0; owner_index <= current_index; ++owner_index) {
-        if (auto manager = connections_[owner_index].get_weak_manipulator_manager().lock()) {
-          group g{
-              .callbacks = manager->make_deferred_output_session_callbacks(),
-          };
-
-          // Deferred events owned by an upstream manager are posted directly
-          // into the current manager's output queue. Keep the modifier state of
-          // every skipped queue in sync with those events.
-          for (std::size_t queue_index = owner_index; queue_index < current_index; ++queue_index) {
-            g.skipped_output_queues.push_back(connections_[queue_index].get_weak_output_event_queue());
-          }
-
-          groups.push_back(std::move(g));
-        }
+      if (auto manager = connection.get_weak_manipulator_manager().lock()) {
+        stage.handlers = manager->make_output_router_callbacks();
       }
+      stages.push_back(std::move(stage));
 
-      auto deferred_output_session = std::make_shared<manipulators::deferred_output_session>(
-          manipulators::deferred_output_session::callbacks{
-              .post_deferred_modifier_key_up_events = [groups](const event_queue::entry& event,
-                                                               event_queue::queue& target_queue) {
-                for (const auto& group : groups) {
-                  auto first_new_entry = target_queue.get_entries().size();
-
-                  group.callbacks.post_deferred_modifier_key_up_events(event,
-                                                                        target_queue);
-
-                  const auto& entries = target_queue.get_entries();
-                  for (std::size_t i = first_new_entry; i < entries.size(); ++i) {
-                    for (const auto& weak_queue : group.skipped_output_queues) {
-                      if (auto queue = weak_queue.lock()) {
-                        queue->apply_modifier_state(entries[i]);
-                      }
-                    }
-                  }
-                } },
-              .cancel_to_if_alone = [groups](const event_queue::entry& event) {
-                for (const auto& group : groups) {
-                  group.callbacks.cancel_to_if_alone(event);
-                } },
-          });
-
-      connections_[current_index].manipulate(now,
-                                             core_configuration,
-                                             deferred_output_session);
+      connection.manipulate(now,
+                            core_configuration,
+                            std::make_shared<pipeline_output_router>(stages),
+                            queued_interruptions);
     }
   }
 
@@ -210,6 +205,23 @@ public:
                        });
   }
 
+  // Call on the pipeline dispatcher before queueing the device lifecycle event.
+  [[nodiscard]] event_queue::event prepare_device_ungrabbed(device_id device) const {
+    std::lock_guard<std::mutex> lock(connections_mutex_);
+    stop_action_timers_for_device(device);
+    return event_queue::event::make_device_ungrabbed_event();
+  }
+
+  // Call on the pipeline dispatcher, which owns the queues and delayed actions.
+  [[nodiscard]] event_queue::event prepare_cgeventtap_fallback_secure_input_started(device_id device) const {
+    std::lock_guard<std::mutex> lock(connections_mutex_);
+    stop_action_timers_for_device(device);
+    const bool has_pending_input = std::ranges::any_of(connections_, [device](const auto& connection) {
+      return connection.has_input_to_interrupt(device);
+    });
+    return event_queue::event::make_cgeventtap_fallback_secure_input_started_event(has_pending_input);
+  }
+
   [[nodiscard]] std::optional<absolute_time_point> min_input_event_time_stamp() const {
     std::lock_guard<std::mutex> lock(connections_mutex_);
 
@@ -227,6 +239,15 @@ public:
   }
 
 private:
+  void stop_action_timers_for_device(device_id device) const {
+    // An earlier queued key_down can still run to_delayed_action.to_if_canceled.
+    for (const auto& connection : connections_) {
+      if (auto manager = connection.get_weak_manipulator_manager().lock()) {
+        manager->stop_action_timers_for_device(device);
+      }
+    }
+  }
+
   std::vector<connection> connections_;
   mutable std::mutex connections_mutex_;
 };

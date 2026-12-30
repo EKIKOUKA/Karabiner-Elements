@@ -1,15 +1,22 @@
 #pragma once
 
 #include "event_queue.hpp"
+#include "event_queue/input_press_tracker.hpp"
 #include "json_utility.hpp"
 #include "manipulator/condition_factory.hpp"
 #include "manipulator/manipulator_factory.hpp"
 #include "manipulator/manipulator_manager.hpp"
 #include "manipulator/manipulator_managers_connector.hpp"
 #include "manipulator/manipulators/post_event_to_virtual_devices/post_event_to_virtual_devices.hpp"
+#include <algorithm>
 #include <boost/ut.hpp>
+#include <filesystem>
+#include <fstream>
+#include <nod/nod.hpp>
 #include <pqrs/json.hpp>
 #include <pqrs/thread_wait.hpp>
+#include <stdexcept>
+#include <string_view>
 
 namespace krbn::unit_testing {
 using namespace boost::ut;
@@ -33,13 +40,45 @@ public:
     });
   }
 
-  void run_tests(const nlohmann::json& json,
+  enum class result_type {
+    event_queue,
+    virtual_device_reports,
+  };
+
+  void run_tests(const std::filesystem::path& test_cases_directory,
+                 result_type expected_result_type,
                  bool overwrite_expected_results = false) {
     logger::get_logger()->info("krbn::unit_testing::manipulator_helper::run_tests");
 
-    for (const auto& test : json) {
-      logger::get_logger()->info("{0}", test["description"].get<std::string>());
+    constexpr std::string_view input_suffix = "_input.jsonc";
+    std::vector<std::filesystem::path> input_paths;
+    for (const auto& entry : std::filesystem::directory_iterator(test_cases_directory)) {
+      if (entry.is_regular_file() && entry.path().filename().string().ends_with(input_suffix)) {
+        input_paths.push_back(entry.path());
+      }
+    }
+    if (input_paths.empty()) {
+      throw std::runtime_error("No test inputs in " + test_cases_directory.string());
+    }
+    std::sort(input_paths.begin(), input_paths.end());
 
+    for (const auto& input_path : input_paths) {
+      logger::get_logger()->info("{}", input_path.string());
+
+      auto result_path = input_path;
+      auto filename = input_path.filename().string();
+      filename.replace(filename.size() - input_suffix.size(), input_suffix.size(), "_result.json");
+      result_path.replace_filename(filename);
+
+      std::ifstream input_stream(input_path);
+      if (!input_stream) {
+        throw std::runtime_error("Could not read " + input_path.string());
+      }
+      const auto input = json_utility::parse_jsonc(input_stream);
+      const auto& rule_stages = input.at("000-rules").get_ref<const nlohmann::json::array_t&>();
+      const auto& input_events = input.at("001-events").get_ref<const nlohmann::json::array_t&>();
+
+      now_ = absolute_time_point(0);
       pseudo_time_source_->set_now(pqrs::dispatcher::time_point(std::chrono::milliseconds(0)));
 
       auto core_configuration = std::make_shared<krbn::core_configuration::core_configuration>();
@@ -52,25 +91,25 @@ public:
 
       // Build manipulators
 
-      for (const auto& rule : test["rules"]) {
+      // Each nested array defines one manipulator manager in pipeline order.
+      for (const auto& stage : rule_stages) {
         manipulator_managers->push_back(std::make_shared<manipulator::manipulator_manager>());
 
-        {
-          std::ifstream ifs(rule.get<std::string>());
-          expect(static_cast<bool>(ifs));
-          for (const auto& j : json_utility::parse_jsonc(ifs)) {
-            auto parameters = std::make_shared<core_configuration::details::complex_modifications_parameters>();
-            auto m = manipulator::manipulator_factory::make_manipulator(j,
-                                                                        parameters);
-
-            if (auto conditions = pqrs::json::find_array(j, "conditions")) {
-              for (const auto& c : conditions->value()) {
-                m->push_back_condition(krbn::manipulator::condition_factory::make_condition(c));
-              }
-            }
-
-            manipulator_managers->back()->push_back_manipulator(m);
+        for (const auto& j : stage.get_ref<const nlohmann::json::array_t&>()) {
+          auto parameters = std::make_shared<core_configuration::details::complex_modifications_parameters>();
+          if (auto values = pqrs::json::find_json(j, "parameters")) {
+            parameters->update(values->value(), core_configuration::error_handling::loose);
           }
+          auto m = manipulator::manipulator_factory::make_manipulator(j,
+                                                                      parameters);
+
+          if (auto conditions = pqrs::json::find_array(j, "conditions")) {
+            for (const auto& c : conditions->value()) {
+              m->push_back_condition(krbn::manipulator::condition_factory::make_condition(c));
+            }
+          }
+
+          manipulator_managers->back()->push_back_manipulator(m);
         }
 
         if (event_queues->empty()) {
@@ -135,7 +174,7 @@ public:
         }
       }
 
-      if (pqrs::json::find<std::string>(test, "expected_post_event_to_virtual_devices_queue")) {
+      if (expected_result_type == result_type::virtual_device_reports) {
         post_event_to_virtual_devices_manipulator =
             std::make_shared<krbn::manipulator::manipulators::post_event_to_virtual_devices::post_event_to_virtual_devices>(
                 std::weak_ptr<krbn::console_user_server_peer>(),
@@ -155,17 +194,16 @@ public:
 
       // Run manipulators
 
-      auto input_event_arrived_connection = krbn_notification_center::get_instance().input_event_arrived.connect([this, core_configuration, connector] {
+      nod::scoped_connection input_event_arrived_connection = krbn_notification_center::get_instance().input_event_arrived.connect([this, core_configuration, connector] {
         connector->manipulate(now_,
                               core_configuration);
       });
 
       bool pause_manipulation = false;
+      event_queue::input_press_tracker input_presses;
 
-      std::ifstream ifs(test["input_event_queue"].get<std::string>());
-      expect(static_cast<bool>(ifs));
-      for (const auto& j : json_utility::parse_jsonc(ifs)) {
-        enqueue_to_dispatcher([this, core_configuration, connector, event_queues, post_event_to_virtual_devices_manipulator, j, &pause_manipulation] {
+      for (const auto& j : input_events) {
+        enqueue_to_dispatcher([this, core_configuration, connector, event_queues, post_event_to_virtual_devices_manipulator, j, &pause_manipulation, &input_presses] {
           if (auto s = pqrs::json::find<std::string>(j, "action")) {
             if (*s == "invalidate_manipulators") {
               connector->invalidate_manipulators();
@@ -207,11 +245,30 @@ public:
             }
 
           } else {
-            auto e = event_queue::entry::make_from_json(j);
+            auto parameters = event_queue::entry::make_parameters_from_json(j);
+            if (parameters.event.get_type() == event_queue::event::type::device_ungrabbed) {
+              input_presses.erase_device(parameters.device_id);
+              parameters.event = connector->prepare_device_ungrabbed(parameters.device_id);
+            }
+            if (auto press = input_presses.track(parameters.device_id,
+                                                 parameters.event,
+                                                 parameters.event_type)) {
+              if (parameters.press_tracking.is_output_only_modifier()) {
+                parameters.press_tracking = event_queue::press_tracking_data::make_output_only_modifier_adjustment(*press);
+              } else {
+                parameters.press_tracking = *press;
+              }
+            }
 
-            event_queues->front()->push_back_entry(e);
+            if (parameters.event.get_type() == event_queue::event::type::cgeventtap_fallback_secure_input_started) {
+              parameters.event = connector->prepare_cgeventtap_fallback_secure_input_started(parameters.device_id);
+              input_presses.push_cgeventtap_fallback_secure_input_started(*event_queues->front(), parameters);
+            } else {
+              // Some fixtures deliberately inject an unmatched release.
+              event_queues->front()->emplace_back_entry(parameters);
+            }
 
-            advance_now(pqrs::osx::chrono::make_milliseconds(e.get_event_time_stamp().get_time_stamp() - absolute_time_point(0)));
+            advance_now(pqrs::osx::chrono::make_milliseconds(parameters.event_time_stamp.get_time_stamp() - absolute_time_point(0)));
 
             if (!pause_manipulation) {
               if (core_configuration->get_global_configuration().get_reorder_same_timestamp_input_events_to_prioritize_modifiers()) {
@@ -250,38 +307,29 @@ public:
 
       // Test the result
 
-      if (auto s = pqrs::json::find<std::string>(test, "expected_event_queue")) {
-        if (overwrite_expected_results) {
-          std::ofstream ofs(*s);
-          expect(static_cast<bool>(ofs));
-          ofs << nlohmann::json(event_queues->back()->get_entries()).dump(4) << std::endl;
-        }
-
-        std::ifstream ifs(*s);
-        expect(static_cast<bool>(ifs));
-        auto expected = json_utility::parse_jsonc(ifs);
-
-        expect(event_queues->front()->get_entries().empty());
-        expect(nlohmann::json(event_queues->back()->get_entries()).dump() == expected.dump());
-
-      } else if (auto s = pqrs::json::find<std::string>(test, "expected_post_event_to_virtual_devices_queue")) {
-        if (overwrite_expected_results) {
-          std::ofstream ofs(*s);
-          expect(static_cast<bool>(ofs));
-          ofs << nlohmann::json(post_event_to_virtual_devices_manipulator->get_queue().get_events()).dump(4) << std::endl;
-        }
-
-        std::ifstream ifs(*s);
-        expect(static_cast<bool>(ifs));
-        auto expected = json_utility::parse_jsonc(ifs);
-
-        expect(post_event_to_virtual_devices_manipulator.get());
-        expect(nlohmann::json(post_event_to_virtual_devices_manipulator->get_queue().get_events()).dump() == expected.dump());
-
+      nlohmann::json actual;
+      if (post_event_to_virtual_devices_manipulator) {
+        actual = post_event_to_virtual_devices_manipulator->get_queue().get_events();
       } else {
-        logger::get_logger()->error("There are not expected results.");
-        expect(false);
+        expect(event_queues->front()->get_entries().empty()) << input_path.string();
+        actual = event_queues->back()->get_entries();
       }
+
+      if (overwrite_expected_results) {
+        std::ofstream ofs(result_path);
+        ofs << actual.dump(4) << '\n';
+        ofs.close();
+        if (!ofs) {
+          throw std::runtime_error("Could not write " + result_path.string());
+        }
+      }
+
+      std::ifstream ifs(result_path);
+      if (!ifs) {
+        throw std::runtime_error("Could not read " + result_path.string());
+      }
+      const auto expected = json_utility::parse_jsonc(ifs);
+      expect(actual.dump() == expected.dump()) << result_path.string();
 
       input_event_arrived_connection.disconnect();
 

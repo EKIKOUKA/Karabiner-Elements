@@ -140,6 +140,10 @@ public:
     }
   }
 
+  [[nodiscard]] bool caps_lock_matching_override() const {
+    return modifier_flag_ == modifier_flag::caps_lock && (type_ == type::increase || type_ == type::decrease);
+  }
+
   [[nodiscard]] bool is_paired(const active_modifier_flag& other) const {
     return get_type() == other.get_inverse_type() &&
            get_modifier_flag() == other.get_modifier_flag() &&

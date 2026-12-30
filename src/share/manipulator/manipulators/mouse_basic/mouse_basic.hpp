@@ -73,15 +73,12 @@ public:
   ~mouse_basic() override {
   }
 
-  bool already_manipulated(const event_queue::entry& front_input_event) override {
-    return false;
-  }
-
   manipulate_result manipulate(event_queue::entry& front_input_event,
                                const event_queue::queue& input_event_queue,
                                std::shared_ptr<event_queue::queue> output_event_queue,
                                absolute_time_point now,
-                               std::shared_ptr<const deferred_output_session> deferred_output_session = nullptr) override {
+                               pipeline_output_state&,
+                               std::shared_ptr<const pipeline_output_router> output_router = nullptr) override {
     if (output_event_queue) {
       //
       // Determine whether to skip
@@ -170,30 +167,15 @@ public:
             motion.set_horizontal_wheel(0);
           }
 
-          auto post_event = [&](event_queue::queue& queue) {
-            queue.emplace_back_entry({
-                .device_id = front_input_event.get_device_id(),
-                .event_time_stamp = front_input_event.get_event_time_stamp(),
-                .event = event_queue::event(motion),
-                .event_type = front_input_event.get_event_type(),
-                .event_integer_value = front_input_event.get_event_integer_value(),
-                .original_event = front_input_event.get_original_event(),
-                .state = event_queue::state::manipulated,
-                .lazy = front_input_event.get_lazy(),
-            });
-          };
-
-          if (deferred_output_session) {
-            // Pointer motion and wheel events must not interrupt a repeating
-            // key. Physical pointing button events are momentary switch events
-            // and release deferred modifiers through the basic manipulator.
-            deferred_output_session->post(false,
-                                          front_input_event,
-                                          *output_event_queue,
-                                          post_event);
-          } else {
-            post_event(*output_event_queue);
-          }
+          output_event_queue->emplace_back_entry({
+              .device_id = front_input_event.get_device_id(),
+              .event_time_stamp = front_input_event.get_event_time_stamp(),
+              .event = event_queue::event(motion),
+              .event_type = front_input_event.get_event_type(),
+              .event_integer_value = front_input_event.get_event_integer_value(),
+              .state = event_queue::state::manipulated,
+              .lazy = front_input_event.get_lazy(),
+          });
 
           return manipulate_result::manipulated;
         }
@@ -203,29 +185,12 @@ public:
     return manipulate_result::passed;
   }
 
-  bool active() const override {
-    return false;
-  }
-
   bool needs_virtual_hid_pointing() const override {
     return true;
   }
 
   [[nodiscard]] bool uses_caps_lock_led_override() const override {
     return false;
-  }
-
-  void handle_device_keys_and_pointing_buttons_are_released_event(const event_queue::entry& front_input_event,
-                                                                  event_queue::queue& output_event_queue) override {
-  }
-
-  void handle_device_ungrabbed_event(device_id device_id,
-                                     const event_queue::queue& output_event_queue,
-                                     absolute_time_point time_stamp) override {
-  }
-
-  void handle_pointing_device_event_from_event_tap(const event_queue::entry& front_input_event,
-                                                   event_queue::queue& output_event_queue) override {
   }
 
 private:

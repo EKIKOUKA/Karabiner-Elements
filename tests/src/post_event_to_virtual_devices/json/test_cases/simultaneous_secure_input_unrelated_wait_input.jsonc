@@ -1,0 +1,43 @@
+// Generate Shift from CGEventTap A and start a separate B+C wait from a HID key. Secure
+// Event Input must release the fallback Shift without waiting for the chord timeout.
+
+{
+    "000-rules": [
+        [
+            {
+                "type": "basic",
+                "from": { "key_code": "a" },
+                "to": [{ "key_code": "left_shift" }]
+            },
+            {
+                "type": "basic",
+                "from": {
+                    "simultaneous": [{ "key_code": "b" }, { "key_code": "c" }],
+                    "modifiers": { "optional": ["any"] }
+                },
+                "to": [{ "key_code": "d" }]
+            }
+        ]
+    ],
+    "001-events": [
+        {
+            "device_id": 0,
+            "event": { "momentary_switch_event": { "key_code": "a" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 10 },
+            "event_type": "key_down"
+        },
+        {
+            "device_id": 1,
+            "event": { "momentary_switch_event": { "key_code": "b" }, "type": "momentary_switch_event" },
+            "event_time_stamp": { "time_stamp": 20 },
+            "event_type": "key_down"
+        },
+        // Verify the release without advancing to the simultaneous timeout.
+        {
+            "device_id": 0,
+            "event": { "type": "cgeventtap_fallback_secure_input_started" },
+            "event_time_stamp": { "time_stamp": 30 },
+            "event_type": "single"
+        }
+    ]
+}

@@ -42,102 +42,47 @@ public:
     });
   }
 
-  bool already_manipulated(const event_queue::entry& front_input_event) override {
-    return false;
-  }
-
   manipulate_result manipulate(event_queue::entry& front_input_event,
                                const event_queue::queue& input_event_queue,
                                std::shared_ptr<event_queue::queue> output_event_queue,
                                absolute_time_point now,
-                               std::shared_ptr<const deferred_output_session> deferred_output_session = nullptr) override {
+                               pipeline_output_state&,
+                               std::shared_ptr<const pipeline_output_router> output_router = nullptr) override {
     if (output_event_queue) {
       if (front_input_event.get_validity() == validity::invalid) {
         return manipulate_result::passed;
       }
 
-      // We have to synchronize the caps_lock state in the following variables when caps lock state is changed.
-      // - output_event_queue::modifier_flag_manager_
-      // - key_event_dispatcher_.pressed_modifier_flags_
-      if (front_input_event.get_event().get_type() == event_queue::event::type::caps_lock_state_changed) {
-        // We should synchronize the key_event_dispatcher_ state
-        // in order to send caps_lock key event properly when caps_lock is used as modifiers.mandatory.
-        //
-        // Example: caps_lock+f9 -> f10
-        //
-        // 1. caps_lock key_down
-        // 2. caps_lock key_up
-        // 3. caps_lock_state_changed(on)
-        // 4. f9 key_down
-        // 5. sticky_modifier caps_lock false (caps_lock off)
-        //    (from modifiers.mandatory)
-        //
-        // Without synchronization, the caps_lock event will not be sent at (5)
-        // because the caps lock state of key_event_dispatcher_ is off.
-        // We have to set the state on at (3).
-        //
-        // Note:
-        // We should not change the key_event_dispatcher_ state while modifier_flag_manager contains sticky caps_lock modifier.
-        // The modifiers.mandatory pushes sticky_modifier to modifier_flag_manager.
-        // While modifiers.mandatory controls modifier_flag_manager, key_event_dispatcher_ should not be updated by LED state.
-
-        if (output_event_queue->get_output_modifier_flag_manager().sticky_size(modifier_flag::caps_lock) == 0) {
-          if (auto state = front_input_event.get_event().get_integer_value()) {
-            if (*state) {
-              key_event_dispatcher_.insert_pressed_modifier_flag(modifier_flag::caps_lock);
-            } else {
-              key_event_dispatcher_.erase_pressed_modifier_flag(modifier_flag::caps_lock);
-            }
+      // Sync HID with the LED reported by macOS. An explicit sticky Caps Lock
+      // can override the LED until the sticky modifier is consumed.
+      if (front_input_event.get_event().get_type() == event_queue::event::type::caps_lock_state_changed &&
+          output_event_queue->get_output_modifier_flag_manager().sticky_size(modifier_flag::caps_lock) == 0) {
+        if (auto state = front_input_event.get_event().get_integer_value()) {
+          if (*state) {
+            key_event_dispatcher_.insert_pressed_modifier_flag(modifier_flag::caps_lock);
+          } else {
+            key_event_dispatcher_.erase_pressed_modifier_flag(modifier_flag::caps_lock);
           }
         }
       }
 
-      // Dispatch modifier key event only when front_input_event is key_down or modifier key.
-
-      bool dispatch_modifier_key_event = false;
-      bool dispatch_modifier_key_event_before = false;
-      bool front_input_event_modifier_key_event = false;
-
-      if (auto e = front_input_event.get_event().get_if<momentary_switch_event>()) {
-        if (e->modifier_flag()) {
-          front_input_event_modifier_key_event = true;
-        }
-      }
-
-      if (front_input_event_modifier_key_event) {
-        // front_input_event is modifier key event.
-        if (!front_input_event.get_lazy()) {
-          dispatch_modifier_key_event = true;
-          dispatch_modifier_key_event_before = false;
-        }
-
-      } else {
-        if (front_input_event.get_event_type() == event_type::key_down) {
-          dispatch_modifier_key_event = true;
-          dispatch_modifier_key_event_before = true;
-
-        } else if (front_input_event.get_event().get_type() == event_queue::event::type::pointing_motion) {
-          // We should not dispatch modifier key events while key repeating.
-          // (See comments in `handle_pointing_device_event_from_event_tap` for details.)
-          if (!queue_.get_keyboard_repeat_detector().is_repeating() &&
-              pressed_buttons_.empty() &&
-              !mouse_key_handler_->active()) {
-            dispatch_modifier_key_event = true;
-            dispatch_modifier_key_event_before = true;
-          }
-        }
-      }
-
-      if (dispatch_modifier_key_event &&
-          dispatch_modifier_key_event_before) {
+      const auto modifier_sync = modifier_sync_for_event(front_input_event);
+      if (modifier_sync == hid_modifier_sync::before_event) {
         key_event_dispatcher_.dispatch_modifier_key_event(output_event_queue->get_output_modifier_flag_manager(),
                                                           queue_,
                                                           front_input_event.get_event_time_stamp().get_time_stamp());
       }
 
+      const auto* key = front_input_event.get_event().get_if<momentary_switch_event>();
+      const auto modifier = key ? key->make_modifier_flag() : std::nullopt;
+      const auto& modifier_flags = output_event_queue->get_output_modifier_flag_manager();
+
       // Note: output_event_queue::modifier_flag_manager_ will be changed by push_back_entry.
       output_event_queue->push_back_entry(front_input_event);
       front_input_event.set_validity(validity::invalid);
+      if (modifier) {
+        key_event_dispatcher_.update_lazy_modifier_release(*modifier, modifier_flags, front_input_event);
+      }
 
       update_sticky_modifiers_notification_message(*output_event_queue);
 
@@ -154,7 +99,7 @@ public:
                 post_pointing_input_report(front_input_event,
                                            output_event_queue);
 
-              } else if (!front_input_event_modifier_key_event) {
+              } else if (!e->modifier_flag()) {
                 switch (front_input_event.get_event_type()) {
                   case event_type::key_down: {
                     const auto time_stamp = make_time_stamp_with_sleep_shortcut_delay_if_needed(
@@ -162,14 +107,13 @@ public:
                         *output_event_queue,
                         front_input_event.get_event_time_stamp().get_time_stamp());
 
-                    key_event_dispatcher_.dispatch_key_down_event(front_input_event.get_device_id(),
-                                                                  e->get_usage_pair(),
+                    key_event_dispatcher_.dispatch_key_down_event(front_input_event,
                                                                   queue_,
                                                                   time_stamp);
                   } break;
 
                   case event_type::key_up:
-                    key_event_dispatcher_.dispatch_key_up_event(e->get_usage_pair(),
+                    key_event_dispatcher_.dispatch_key_up_event(front_input_event,
                                                                 queue_,
                                                                 front_input_event.get_event_time_stamp().get_time_stamp());
                     break;
@@ -237,11 +181,13 @@ public:
             if (front_input_event.get_event_type() == event_type::key_down) {
               mouse_key_handler_->push_back_mouse_key(front_input_event.get_device_id(),
                                                       *mouse_key,
+                                                      front_input_event.get_output_press_id(),
                                                       output_event_queue,
                                                       front_input_event.get_event_time_stamp().get_time_stamp());
             } else if (front_input_event.get_event_type() == event_type::key_up) {
               mouse_key_handler_->erase_mouse_key(front_input_event.get_device_id(),
                                                   *mouse_key,
+                                                  front_input_event.get_output_press_id(),
                                                   output_event_queue,
                                                   front_input_event.get_event_time_stamp().get_time_stamp());
             }
@@ -259,9 +205,9 @@ public:
 
         case event_queue::event::type::stop_keyboard_repeat:
           if (auto e = queue_.get_keyboard_repeat_detector().get_repeating_key()) {
-            key_event_dispatcher_.dispatch_key_up_event(e->get_usage_pair(),
-                                                        queue_,
-                                                        front_input_event.get_event_time_stamp().get_time_stamp());
+            key_event_dispatcher_.release_key(*e,
+                                              queue_,
+                                              front_input_event.get_event_time_stamp().get_time_stamp());
           }
           break;
 
@@ -274,11 +220,14 @@ public:
         case event_queue::event::type::none:
         case event_queue::event::type::set_variable:
         case event_queue::event::type::sticky_modifier:
+        case event_queue::event::type::caps_lock_matching_modifier:
         case event_queue::event::type::device_keys_and_pointing_buttons_are_released:
+        case event_queue::event::type::cgeventtap_fallback_secure_input_started:
         case event_queue::event::type::device_grabbed:
         case event_queue::event::type::device_ungrabbed:
         case event_queue::event::type::caps_lock_state_changed:
         case event_queue::event::type::pointing_device_event_from_event_tap:
+        case event_queue::event::type::scroll_event_from_event_tap:
         case event_queue::event::type::frontmost_application_changed:
         case event_queue::event::type::input_source_changed:
         case event_queue::event::type::virtual_hid_devices_state_changed:
@@ -286,9 +235,13 @@ public:
           break;
       }
 
-      if (dispatch_modifier_key_event &&
-          !dispatch_modifier_key_event_before) {
-        key_event_dispatcher_.dispatch_modifier_key_event(output_event_queue->get_output_modifier_flag_manager(),
+      if (modifier_sync == hid_modifier_sync::interrupted_release) {
+        key_event_dispatcher_.dispatch_interrupted_modifier_release(*modifier,
+                                                                    modifier_flags,
+                                                                    queue_,
+                                                                    front_input_event.get_event_time_stamp().get_time_stamp());
+      } else if (modifier_sync == hid_modifier_sync::after_event) {
+        key_event_dispatcher_.dispatch_modifier_key_event(modifier_flags,
                                                           queue_,
                                                           front_input_event.get_event_time_stamp().get_time_stamp());
       }
@@ -309,6 +262,21 @@ public:
     return false;
   }
 
+  [[nodiscard]] bool has_input_to_interrupt(device_id device, const event_queue::queue& output) const override {
+    return key_event_dispatcher_.has_lazy_modifier_release_for_device(device, output.get_output_modifier_flag_manager());
+  }
+
+  void handle_cgeventtap_fallback_secure_input_started_event(const event_queue::entry& input,
+                                                             event_queue::queue& output) override {
+    // A source key can be up already while its lazy modifier release still
+    // waits for a HID report. Flush that release without syncing other devices.
+    key_event_dispatcher_.dispatch_lazy_modifier_releases_for_device(
+        input.get_device_id(),
+        output.get_output_modifier_flag_manager(),
+        queue_,
+        input.get_event_time_stamp().get_time_stamp());
+  }
+
   void handle_device_keys_and_pointing_buttons_are_released_event(const event_queue::entry& front_input_event,
                                                                   event_queue::queue& output_event_queue) override {
     // modifier flags
@@ -322,7 +290,7 @@ public:
     //
     // About the exception of caps lock:
     // The caps lock will be handled as "toggle" in above dispatch_modifier_key_event.
-    // In the following case, unless erasing stikcy modifiers,
+    // In the following case, unless erasing sticky modifiers,
     // the caps lock sticky modifier will be erased at (3) and
     // caps lock event is not sent at (4).
     //
@@ -333,7 +301,7 @@ public:
     // (4) Another key is pressed
     //     - We need to send usage::caps_lock at here.
 
-    output_event_queue.get_output_modifier_flag_manager().erase_caps_lock_sticky_modifier_flags();
+    output_event_queue.consume_output_sticky_caps_lock();
 
     update_sticky_modifiers_notification_message(output_event_queue);
 
@@ -396,35 +364,10 @@ public:
 
   void handle_pointing_device_event_from_event_tap(const event_queue::entry& front_input_event,
                                                    event_queue::queue& output_event_queue) override {
-    // We should not dispatch modifier key events while key repeating.
-    //
-    // macOS does not ignore the modifier state change while key repeating.
-    // If you enabled `control-f -> right_arrow` configuration,
-    // apps will catch control-right_arrow event if release the lazy modifier here while right_arrow key is repeating.
-
-    // We should not dispatch modifier key events while mouse keys active.
-    //
-    // For example, we should not restore right_shift by physical mouse movement when we use "change right_shift+r to scroll",
-    // because the right_shift key_up event interrupt scroll event.
-
-    // We should not dispatch modifier key events while mouse buttons are pressed.
-    // If you enabled `option-f -> button1` configuration,
-    // apps will catch option-button1 event if release the lazy modifier here while button1 is pressed.
-
-    switch (front_input_event.get_event_type()) {
-      case event_type::key_down:
-      case event_type::single:
-        if (!queue_.get_keyboard_repeat_detector().is_repeating() &&
-            pressed_buttons_.empty() &&
-            !mouse_key_handler_->active()) {
-          key_event_dispatcher_.dispatch_modifier_key_event(output_event_queue.get_output_modifier_flag_manager(),
-                                                            queue_,
-                                                            front_input_event.get_event_time_stamp().get_time_stamp());
-        }
-        break;
-
-      case event_type::key_up:
-        break;
+    if (front_input_event.get_event_type() != event_type::key_up && allows_modifier_sync_for_pointing()) {
+      key_event_dispatcher_.dispatch_modifier_key_event(output_event_queue.get_output_modifier_flag_manager(),
+                                                        queue_,
+                                                        front_input_event.get_event_time_stamp().get_time_stamp());
     }
   }
 
@@ -461,53 +404,6 @@ public:
     virtual_hid_keyboard_pressed_keys_manager_->clear();
   }
 
-  // When the CGEventTap fallback is enabled, Secure Event Input prevents
-  // CGEventTap from receiving keyboard events. If Secure Event Input begins
-  // while a key is held, its key_up may therefore be lost and the corresponding
-  // virtual HID key can remain pressed. Since we cannot know which key_up events
-  // will be lost, release every key currently tracked as pressed.
-  void async_release_virtual_hid_keyboard_pressed_keys(std::weak_ptr<pqrs::karabiner::driverkit::virtual_hid_device_service::client> weak_virtual_hid_device_service_client) {
-    auto pressed_keys = virtual_hid_keyboard_pressed_keys_manager_->make_entries_and_clear();
-    if (pressed_keys.empty()) {
-      return;
-    }
-
-    enqueue_to_dispatcher(
-        [this, pressed_keys, weak_virtual_hid_device_service_client] {
-          auto time_stamp = pqrs::osx::chrono::mach_absolute_time_point();
-
-          for (const auto& e : pressed_keys) {
-            if (!e.valid()) {
-              continue;
-            }
-
-            // Secure Event Input does not prevent CGEventTap from receiving
-            // pointing events, so pointing button-up events are not lost and
-            // must not be synthesized here as virtual HID keyboard key events.
-            if (e.pointing_button()) {
-              continue;
-            }
-
-            // Logitech HID++ buttons are input-only logical events with no
-            // virtual HID representation, so they should never be registered
-            // in virtual_hid_keyboard_pressed_keys_manager_. Exclude them
-            // defensively in case one reaches the manager unexpectedly.
-            if (e.logitech_hidpp_button()) {
-              continue;
-            }
-
-            queue_.emplace_back_key_event(e.get_usage_pair(),
-                                          event_type::key_up,
-                                          time_stamp);
-          }
-
-          key_event_dispatcher_.clear();
-
-          queue_.async_post_events(weak_virtual_hid_device_service_client,
-                                   weak_console_user_server_peer_);
-        });
-  }
-
   [[nodiscard]] const queue& get_queue() const {
     return queue_;
   }
@@ -516,15 +412,48 @@ public:
     return queue_.clear();
   }
 
-  [[nodiscard]] const key_event_dispatcher& get_key_event_dispatcher() const {
-    return key_event_dispatcher_;
-  }
-
-  [[nodiscard]] key_event_dispatcher& get_key_event_dispatcher() {
-    return key_event_dispatcher_;
-  }
-
 private:
+  enum class hid_modifier_sync {
+    none,
+    before_event,
+    after_event,
+    interrupted_release,
+  };
+
+  [[nodiscard]] bool allows_modifier_sync_for_pointing() const {
+    // Syncing on pointer motion can make Control+F -> Right Arrow repeat
+    // with Control again, restore Option while a remapped mouse button is
+    // held, or interrupt a scroll generated by an active mouse key.
+    return !queue_.get_keyboard_repeat_detector().is_repeating() &&
+           pressed_buttons_.empty() &&
+           !mouse_key_handler_->active();
+  }
+
+  [[nodiscard]] hid_modifier_sync modifier_sync_for_event(const event_queue::entry& entry) const {
+    if (auto key = entry.get_event().get_if<momentary_switch_event>()) {
+      // Plain vk_none only participates in matching. Explicit accompanying
+      // modifiers can still use it to request a combined HID report.
+      if (!key->valid() && !entry.get_sync_hid_modifiers()) {
+        return hid_modifier_sync::none;
+      }
+      if (key->modifier_flag()) {
+        // Flush the affected modifier alone. Restoring other lazy modifier
+        // changes here can change a surviving key repeat or mouse drag.
+        if (entry.get_interrupted() && entry.get_event_type() == event_type::key_up) {
+          return hid_modifier_sync::interrupted_release;
+        }
+        return entry.get_lazy() ? hid_modifier_sync::none : hid_modifier_sync::after_event;
+      }
+    }
+
+    if (entry.get_event_type() == event_type::key_down ||
+        (entry.get_event().get_type() == event_queue::event::type::pointing_motion &&
+         allows_modifier_sync_for_pointing())) {
+      return hid_modifier_sync::before_event;
+    }
+    return hid_modifier_sync::none;
+  }
+
   [[nodiscard]] absolute_time_point make_time_stamp_with_sleep_shortcut_delay_if_needed(
       const momentary_switch_event& event,
       const event_queue::queue& output_event_queue,
@@ -626,8 +555,7 @@ private:
   //   the key_up event for the return key will not be received.
   //   In that case, when a virtual device is being operated via the CGEventTap fallback,
   //   unintended key repeat for the return key can occur.
-  //   To prevent this, all virtual-device keys must be released when secure_event_input becomes enabled,
-  //   which requires remembering which keys are currently pressed.
+  //   The pipeline releases CGEventTap output when secure_event_input becomes enabled.
   //
   // - CGEventTap also receives key-repeat events. When processing via the CGEventTap fallback,
   //   CGEventTap receives the following two kinds of key-repeat events:
