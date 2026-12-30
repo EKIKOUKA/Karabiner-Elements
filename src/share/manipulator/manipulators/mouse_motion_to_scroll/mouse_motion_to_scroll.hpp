@@ -7,16 +7,19 @@
 #include <algorithm>
 #include <nlohmann/json.hpp>
 #include <pqrs/dispatcher.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
 #include <unordered_map>
 
 namespace krbn::manipulator::manipulators::mouse_motion_to_scroll {
-class mouse_motion_to_scroll final : public base, public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class mouse_motion_to_scroll final : public base, public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   mouse_motion_to_scroll(const nlohmann::json& json,
-                         pqrs::not_null_shared_ptr_t<const core_configuration::details::complex_modifications_parameters> parameters)
-      : parameters_(std::move(parameters)) {
+                         pqrs::not_null_shared_ptr_t<const core_configuration::details::complex_modifications_parameters> parameters,
+                         std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher)
+      : dispatcher_client(weak_dispatcher),
+        parameters_(std::move(parameters)) {
     dispatcher_client_constructor_guard_.initialize(
         [&] {
           pqrs::json::requires_object(json, "json");
@@ -60,6 +63,10 @@ public:
           }
         });
   }
+
+  mouse_motion_to_scroll(const nlohmann::json& json,
+                         pqrs::not_null_shared_ptr_t<const core_configuration::details::complex_modifications_parameters> parameters)
+      : mouse_motion_to_scroll(json, std::move(parameters), pqrs::dispatcher::extra::get_shared_dispatcher()) {}
 
   ~mouse_motion_to_scroll() override {
     detach_from_dispatcher([this] {
@@ -109,8 +116,9 @@ public:
         const auto device = context.device_id;
         auto& scroll = scrolls_[device];
         if (scroll.output_queue.expired()) {
+          scroll.motion_connection.reset();
           scroll.motion_counter = std::make_unique<counter>(weak_dispatcher_, parameters_, options_);
-          scroll.motion_counter->scroll_event_arrived.connect([this, device](const auto& motion) {
+          scroll.motion_connection = scroll.motion_counter->scroll_event_arrived.connect([this, device](const auto& motion) {
             post_events(device, motion);
           });
         }
@@ -150,6 +158,7 @@ private:
     std::unique_ptr<counter> motion_counter;
     std::weak_ptr<event_queue::queue> output_queue;
     event_queue::state source_state{event_queue::state::original};
+    pqrs::signal_slot::scoped_connection motion_connection;
   };
 
   void post_events(device_id device, const pointing_motion& pointing_motion) {

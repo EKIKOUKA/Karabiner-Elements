@@ -1,5 +1,6 @@
 #pragma once
 
+#include "connected_devices.hpp"
 #include "core_service_daemon_client.hpp"
 #include "settings.hpp"
 #include <atomic>
@@ -8,10 +9,11 @@
 #include <memory>
 #include <mutex>
 #include <pqrs/dispatcher.hpp>
+#include <pqrs/signal_slot/scoped_connections.hpp>
 #include <utility>
 
-class settings_core_service_daemon_client final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class settings_core_service_daemon_client final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   settings_core_service_daemon_client(const settings_core_service_daemon_client&) = delete;
@@ -19,7 +21,8 @@ public:
   settings_core_service_daemon_client(std::function<void(const krbn::connected_devices&)> connected_devices_updated_callback,
                                       krbn_core_service_daemon_client_connected_devices_received_t connected_devices_received_callback,
                                       krbn_core_service_daemon_client_system_variables_received_t system_variables_received_callback)
-      : connected_devices_updated_callback_(std::move(connected_devices_updated_callback)),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        connected_devices_updated_callback_(std::move(connected_devices_updated_callback)),
         connected_devices_received_callback_(connected_devices_received_callback),
         system_variables_received_callback_(system_variables_received_callback) {
     dispatcher_client_constructor_guard_.initialize(
@@ -50,7 +53,7 @@ public:
 
     auto client = std::make_shared<krbn::core_service_daemon_client>();
 
-    client->connected.connect([this] {
+    client_connections_.add(client->connected.connect([this] {
       if (auto client = std::atomic_load(&core_service_daemon_client_)) {
         client->async_observe_connected_devices();
       }
@@ -60,18 +63,18 @@ public:
             async_get_system_variables();
           },
           std::chrono::seconds(1));
-    });
+    }));
 
-    client->connect_failed.connect([this](auto&&) {
+    client_connections_.add(client->connect_failed.connect([this](auto&&) {
       system_variables_timer_.stop();
-    });
+    }));
 
-    client->closed.connect([this] {
+    client_connections_.add(client->closed.connect([this] {
       system_variables_timer_.stop();
-    });
+    }));
 
-    client->received.connect([this](auto&& operation_type,
-                                    auto&& json) {
+    client_connections_.add(client->received.connect([this](auto&& operation_type,
+                                                            auto&& json) {
       try {
         switch (operation_type) {
           case krbn::operation_type::connected_devices: {
@@ -105,17 +108,10 @@ public:
       } catch (const std::exception&) {
         krbn::logger::get_logger()->error("settings_core_service_daemon_client received data is corrupted");
       }
-    });
+    }));
 
     std::atomic_store(&core_service_daemon_client_,
                       client);
-  }
-
-  void stop() {
-    system_variables_timer_.stop();
-
-    std::atomic_store(&core_service_daemon_client_,
-                      std::shared_ptr<krbn::core_service_daemon_client>());
   }
 
   void async_start() const {
@@ -126,6 +122,7 @@ public:
 
 private:
   void cleanup() {
+    client_connections_.reset();
     system_variables_timer_.stop();
 
     auto client = std::atomic_load(&core_service_daemon_client_);
@@ -151,4 +148,5 @@ private:
 
   // Construct after potentially throwing members; destruction requires detach.
   pqrs::dispatcher::extra::timer system_variables_timer_{*this};
+  pqrs::signal_slot::scoped_connections client_connections_;
 };

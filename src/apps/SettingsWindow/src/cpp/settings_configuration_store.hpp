@@ -6,6 +6,7 @@
 #include "settings_configuration_updater.hpp"
 #include <atomic>
 #include <cassert>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <pqrs/dispatcher.hpp>
@@ -16,8 +17,8 @@
 
 // Configuration and child objects are accessed only on the dispatcher thread.
 // UI callers submit value-only commands and receive serialized snapshots.
-class settings_configuration_store final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class settings_configuration_store final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   using completion = std::function<void(const nlohmann::json&)>;
@@ -29,13 +30,22 @@ public:
   };
 
   explicit settings_configuration_store(callbacks callbacks)
-      : updated_(std::move(callbacks.updated)),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        updated_(std::move(callbacks.updated)),
         save_(std::move(callbacks.save)) {
     dispatcher_client_constructor_guard_.initialize();
   }
 
   ~settings_configuration_store() override {
     stop();
+    // Normal shutdown keeps this store alive in settings_configuration_monitor
+    // until stop() finishes. This is a defensive check for a broken ownership
+    // sequence: if destruction starts from a dispatcher callback while another
+    // thread is still stopping the store, returning would let that stop access
+    // destroyed members.
+    if (!stop_completed_.load()) {
+      std::abort();
+    }
   }
 
   [[nodiscard]] static uint64_t current_revision() noexcept {
@@ -75,6 +85,16 @@ public:
   }
 
   void stop() {
+    if (dispatcher_thread()) {
+      std::lock_guard lock(requests_mutex_);
+      if (stopped_) {
+        // The first stop may be draining completion callbacks here, or
+        // waiting for this dispatcher callback to return. Waiting for its
+        // call_once from the dispatcher would deadlock in either case.
+        return;
+      }
+    }
+
     std::call_once(
         stop_once_,
         [this] {
@@ -93,6 +113,7 @@ public:
             save_if_pending();
           });
         });
+    stop_completed_.store(true);
   }
 
   // Called by settings_configuration_monitor on the dispatcher thread after the initial
@@ -574,6 +595,7 @@ private:
 
   bool stopped_ = false;
   std::once_flag stop_once_;
+  std::atomic<bool> stop_completed_{false};
 
   std::shared_ptr<krbn::core_configuration::core_configuration> configuration_;
   krbn::connected_devices connected_devices_;

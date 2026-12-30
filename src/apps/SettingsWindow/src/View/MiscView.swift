@@ -1,12 +1,7 @@
 import SwiftUI
 
 struct MiscView: View {
-  @AppLocalizationContext private var localized
   @ObservedObject private var settings = Settings.shared
-
-  private var defaults: SettingsConfiguration.Defaults {
-    settings.configuration.defaultConfiguration
-  }
 
   var body: some View {
     ScrollView {
@@ -14,17 +9,7 @@ struct MiscView: View {
         GroupBox(label: AppLocalizedText("settings.misc.multitouch_title")) {
           VStack(alignment: .leading, spacing: 12.0) {
             Toggle(isOn: $settings.configuration.machineSpecific.enableMultitouchExtension) {
-              AppLocalizedText([
-                "settings.misc.enable_multitouch_extension",
-                " ",
-                .init(
-                  "settings.general.defaults.value",
-                  arguments: [
-                    "value": localized(
-                      defaults.machineSpecific.enableMultitouchExtension
-                        ? "shared.value.on" : "shared.value.off")
-                  ]),
-              ])
+              AppLocalizedText("settings.misc.enable_multitouch_extension")
             }
             .switchToggleStyle()
 

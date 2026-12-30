@@ -82,7 +82,7 @@ def main():
         dist = dist.replace('id="org.pqrs.Karabiner-Elements"', f'id="{PKG_ID}"')
         distribution = work / "Distribution.xml"
         distribution.write_text(dist)
-        driver_pkg = ROOT / f"vendor/{DRIVER}/dist/{DRIVER}-8.9.0.pkg"
+        driver_pkg = ROOT / f"vendor/vendor/dist/{DRIVER}-9.1.0.pkg"
         shutil.copy2(driver_pkg, work / f"{DRIVER}.pkg")
         package = output / f"Karabiner-Elements-Dev-{version}.pkg"
         run(

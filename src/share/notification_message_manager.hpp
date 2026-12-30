@@ -6,19 +6,19 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <nod/nod.hpp>
 #include <pqrs/dispatcher.hpp>
+#include <pqrs/signal_slot/signal.hpp>
 #include <sstream>
 #include <utility>
 
 // `krbn::notification_message_manager` can be used safely in a multi-threaded environment.
 
 namespace krbn {
-class notification_message_manager final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class notification_message_manager final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
-  nod::signal<void(const std::string&)> notification_message_changed;
+  pqrs::signal_slot::signal<void(const std::string&)> notification_message_changed;
 
   explicit notification_message_manager(std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher =
                                             pqrs::dispatcher::extra::get_shared_dispatcher())
@@ -137,7 +137,7 @@ private:
       }
     }
 
-    void debounce_expiration(pqrs::dispatcher::extra::dispatcher_client& dispatcher_client,
+    void debounce_expiration(pqrs::dispatcher::dispatcher_client& dispatcher_client,
                              std::function<void()> function,
                              pqrs::dispatcher::duration delay) {
       if (!expiration_task_) {

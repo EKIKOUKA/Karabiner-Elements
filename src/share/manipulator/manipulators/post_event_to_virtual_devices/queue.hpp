@@ -6,6 +6,7 @@
 #include "keyboard_repeat_detector.hpp"
 #include "types.hpp"
 #include "virtual_hid_device_utility.hpp"
+#include <algorithm>
 #include <chrono>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/karabiner/driverkit/virtual_hid_device_service.hpp>
@@ -13,8 +14,8 @@
 #include <variant>
 
 namespace krbn::manipulator::manipulators::post_event_to_virtual_devices {
-class queue final : pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class queue final : pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   class event final {
@@ -210,6 +211,10 @@ public:
       return type_;
     }
 
+    [[nodiscard]] bool is_hid_report() const {
+      return posted_momentary_switch_event_.has_value() || type_ == type::pointing_input;
+    }
+
     [[nodiscard]] std::optional<pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::keyboard_input> get_keyboard_input() const {
       if (type_ == type::keyboard_input) {
         return std::get<pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::keyboard_input>(value_);
@@ -337,11 +342,19 @@ public:
   };
 
   queue(pqrs::not_null_shared_ptr_t<pressed_keys_manager> virtual_hid_keyboard_pressed_keys_manager,
-        pqrs::not_null_shared_ptr_t<keyboard_suppression> keyboard_suppression)
-      : virtual_hid_keyboard_pressed_keys_manager_(virtual_hid_keyboard_pressed_keys_manager),
+        pqrs::not_null_shared_ptr_t<keyboard_suppression> keyboard_suppression,
+        std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher)
+      : dispatcher_client(weak_dispatcher),
+        virtual_hid_keyboard_pressed_keys_manager_(virtual_hid_keyboard_pressed_keys_manager),
         keyboard_suppression_(keyboard_suppression) {
     dispatcher_client_constructor_guard_.initialize();
   }
+
+  queue(pqrs::not_null_shared_ptr_t<pressed_keys_manager> virtual_hid_keyboard_pressed_keys_manager,
+        pqrs::not_null_shared_ptr_t<keyboard_suppression> keyboard_suppression)
+      : queue(std::move(virtual_hid_keyboard_pressed_keys_manager),
+              std::move(keyboard_suppression),
+              pqrs::dispatcher::extra::get_shared_dispatcher()) {}
 
   ~queue() override {
     detach_from_dispatcher();
@@ -359,14 +372,54 @@ public:
     cgeventtap_fallback_enabled_ = value;
   }
 
+  void set_keyboard_reports_enabled(bool enabled) {
+    if (keyboard_reports_enabled_ == enabled) {
+      return;
+    }
+
+    keyboard_reports_enabled_ = enabled;
+    if (!enabled) {
+      // Each keyboard report has a key transition, including consumer and vendor reports.
+      std::erase_if(events_, [](const auto& event) {
+        return event.get_posted_momentary_switch_event().has_value();
+      });
+      keyboard_repeat_detector_.clear();
+      update_last_report_time_stamp_after_discard();
+    }
+  }
+
+  void set_pointing_reports_enabled(bool enabled) {
+    if (pointing_reports_enabled_ == enabled) {
+      return;
+    }
+
+    pointing_reports_enabled_ = enabled;
+    if (!enabled) {
+      std::erase_if(events_, [](const auto& queued_event) {
+        return queued_event.get_type() == event::type::pointing_input;
+      });
+      update_last_report_time_stamp_after_discard();
+    }
+  }
+
   void emplace_back_key_event(const pqrs::hid::usage_pair& usage_pair,
                               event_type event_type,
                               absolute_time_point time_stamp) {
     momentary_switch_event mse(usage_pair);
 
-    adjust_time_stamp(time_stamp,
-                      event_type,
-                      mse.modifier_flag());
+    if (keyboard_reports_enabled_) {
+      adjust_time_stamp(time_stamp,
+                        event_type,
+                        mse.modifier_flag());
+    }
+
+    // Track logical key state during recreation so paired releases and modifier
+    // changes still update the report contents used after the keyboard returns.
+    const auto enqueue_report = [&](const auto& report) {
+      if (keyboard_reports_enabled_) {
+        events_.emplace_back(report, time_stamp, std::make_pair(mse, event_type));
+      }
+    };
 
     auto usage_page = usage_pair.get_usage_page();
     auto usage = usage_pair.get_usage();
@@ -410,9 +463,7 @@ public:
         }
       }
 
-      events_.emplace_back(keyboard_input_,
-                           time_stamp,
-                           std::make_pair(mse, event_type));
+      enqueue_report(keyboard_input_);
 
     } else if (usage_page == pqrs::hid::usage_page::consumer) {
       switch (event_type) {
@@ -429,9 +480,7 @@ public:
           break;
       }
 
-      events_.emplace_back(consumer_input_,
-                           time_stamp,
-                           std::make_pair(mse, event_type));
+      enqueue_report(consumer_input_);
 
     } else if (usage_page == pqrs::hid::usage_page::apple_vendor_top_case) {
       switch (event_type) {
@@ -448,9 +497,7 @@ public:
           break;
       }
 
-      events_.emplace_back(apple_vendor_top_case_input_,
-                           time_stamp,
-                           std::make_pair(mse, event_type));
+      enqueue_report(apple_vendor_top_case_input_);
 
     } else if (usage_page == pqrs::hid::usage_page::apple_vendor_keyboard) {
       switch (event_type) {
@@ -467,9 +514,7 @@ public:
           break;
       }
 
-      events_.emplace_back(apple_vendor_keyboard_input_,
-                           time_stamp,
-                           std::make_pair(mse, event_type));
+      enqueue_report(apple_vendor_keyboard_input_);
 
     } else if (usage_page == pqrs::hid::usage_page::generic_desktop) {
       switch (event_type) {
@@ -486,17 +531,21 @@ public:
           break;
       }
 
-      events_.emplace_back(generic_desktop_input_,
-                           time_stamp,
-                           std::make_pair(mse, event_type));
+      enqueue_report(generic_desktop_input_);
     }
 
-    keyboard_repeat_detector_.set(mse, event_type);
+    if (keyboard_reports_enabled_) {
+      keyboard_repeat_detector_.set(mse, event_type);
+    }
   }
 
   void emplace_back_pointing_input(const pqrs::karabiner::driverkit::virtual_hid_device_driver::hid_report::pointing_input& pointing_input,
                                    event_type event_type,
                                    absolute_time_point time_stamp) {
+    if (!pointing_reports_enabled_) {
+      return;
+    }
+
     adjust_time_stamp(time_stamp, event_type);
 
     events_.emplace_back(pointing_input,
@@ -541,6 +590,10 @@ public:
 
   [[nodiscard]] bool empty() const {
     return events_.empty();
+  }
+
+  [[nodiscard]] bool has_pending_hid_reports() const {
+    return std::ranges::any_of(events_, &event::is_hid_report);
   }
 
   void async_post_events(std::weak_ptr<pqrs::karabiner::driverkit::virtual_hid_device_service::client> weak_virtual_hid_device_service_client,
@@ -656,6 +709,16 @@ public:
   }
 
 private:
+  void update_last_report_time_stamp_after_discard() {
+    // Removed reports can carry a future timestamp (for example, sleep shortcuts).
+    last_event_time_stamp_ = std::min(last_event_time_stamp_, pqrs::osx::chrono::mach_absolute_time_point());
+    for (const auto& queued_event : events_) {
+      if (queued_event.is_hid_report()) {
+        last_event_time_stamp_ = std::max(last_event_time_stamp_, queued_event.get_time_stamp());
+      }
+    }
+  }
+
   void adjust_time_stamp(absolute_time_point& time_stamp,
                          event_type et,
                          bool is_modifier_key_event = false) {
@@ -733,6 +796,8 @@ private:
   pqrs::not_null_shared_ptr_t<pressed_keys_manager> virtual_hid_keyboard_pressed_keys_manager_;
   pqrs::not_null_shared_ptr_t<keyboard_suppression> keyboard_suppression_;
   bool cgeventtap_fallback_enabled_{false};
+  bool keyboard_reports_enabled_{true};
+  bool pointing_reports_enabled_{true};
 
   keyboard_repeat_detector keyboard_repeat_detector_;
 

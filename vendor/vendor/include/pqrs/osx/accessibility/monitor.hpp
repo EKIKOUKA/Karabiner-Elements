@@ -12,13 +12,15 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <nod/nod.hpp>
-#include <optional>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/gsl.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
+#include <pqrs/signal_slot/signal.hpp>
+#include <utility>
+#include <variant>
 
 namespace pqrs::osx::accessibility {
-class monitor final : public dispatcher::extra::dispatcher_client {
+class monitor final : public dispatcher::dispatcher_client {
 public:
   // Selects the Accessibility features used by the monitor.
   struct configuration final {
@@ -43,17 +45,44 @@ public:
     bool operator==(const configuration&) const = default;
   };
 
+  using application_snapshot = pqrs::not_null_shared_ptr_t<const application>;
+  using focused_ui_element_snapshot = pqrs::not_null_shared_ptr_t<const focused_ui_element>;
+
+  struct handlers final {
+    std::function<void(application_snapshot)> frontmost_application_changed{};
+    std::function<void(focused_ui_element_snapshot)> focused_ui_element_changed{};
+  };
+
 private:
+  [[nodiscard]] signal_slot::scoped_connection connect(handlers&& callbacks) {
+    if (!callbacks.frontmost_application_changed && !callbacks.focused_ui_element_changed) {
+      return {};
+    }
+
+    auto stored = std::make_shared<handlers>();
+    // Moving a std::function can leave the source holding its target.
+    stored->frontmost_application_changed.swap(callbacks.frontmost_application_changed);
+    stored->focused_ui_element_changed.swap(callbacks.focused_ui_element_changed);
+    if (!active_.load()) {
+      return {};
+    }
+
+    return notifications_.connect([callbacks = std::move(stored)](const notification& event) {
+      if (const auto* snapshot = std::get_if<application_snapshot>(&event)) {
+        if (callbacks->frontmost_application_changed) {
+          callbacks->frontmost_application_changed(*snapshot);
+        }
+      } else if (callbacks->focused_ui_element_changed) {
+        callbacks->focused_ui_element_changed(std::get<focused_ui_element_snapshot>(event));
+      }
+    });
+  }
+
+  using notification = std::variant<application_snapshot, focused_ui_element_snapshot>;
+
   // Keep the guard first so member initialization failures also detach.
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
-public:
-  // Signals (invoked from the dispatcher thread)
-
-  nod::signal<void(pqrs::not_null_shared_ptr_t<application>)> frontmost_application_changed;
-  nod::signal<void(pqrs::not_null_shared_ptr_t<focused_ui_element>)> focused_ui_element_changed;
-
-private:
   monitor(const monitor&) = delete;
 
   monitor(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher)
@@ -81,16 +110,8 @@ private:
     active_.store(true);
   }
 
-  void terminate_and_detach() {
-    active_.store(false);
-    unregister_callback();
-
-    detach_from_dispatcher();
-  }
-
 public:
   ~monitor() override {
-    // Also detach if shared_ptr control block allocation fails after construction.
     detach_from_dispatcher();
   }
 
@@ -99,12 +120,8 @@ public:
   // Every successful initialization must be paired with termination before
   // the shared dispatcher is terminated or the last monitor reference is
   // released.
-  // External callers must not retrieve or use the shared monitor until
-  // initialize_shared_monitor returns.
-  // They must also stop using any previously retrieved monitor before
-  // terminate_shared_monitor begins. Keeping a shared_ptr alive preserves the
-  // C++ object, but operations such as trigger target the process-wide Swift
-  // monitor and must not cross monitor lifecycle boundaries.
+  // Calls to connect_shared, async_trigger_shared, and set_shared_configuration
+  // must not overlap termination.
   //
   // terminate_shared_monitor may synchronously wait for a running dispatcher
   // callback to finish. Signal handlers must therefore not synchronously wait
@@ -155,27 +172,57 @@ public:
     }
 
     if (m) {
-      // Perform synchronous cleanup while this local shared_ptr keeps the
-      // monitor alive. Cleanup must not be deferred to the destructor because
-      // another shared_ptr could make the destructor run later on an arbitrary
-      // thread.
-      m->terminate_and_detach();
+      m->active_.store(false);
+      // This synchronizes with the Swift MainActor callback. Once it returns,
+      // no callback there can retain the monitor or enqueue more work.
+      m->unregister_callback();
+      // The public operations must be serialized with termination. After the
+      // MainActor callback has returned, this must be the last reference.
+      if (m.use_count() != 1) {
+        std::abort();
+      }
+      // The destructor detaches and drains dispatcher work before destroying
+      // the notification handlers on this thread.
     }
   }
 
-  // Return a weak_ptr so that retrieving the shared monitor does not by itself
-  // extend its lifetime. A caller may temporarily lock the weak_ptr, but
-  // terminate_shared_monitor explicitly unregisters and detaches the monitor
-  // even while such shared_ptr instances remain alive.
-  [[nodiscard]] static std::weak_ptr<monitor> get_shared_monitor() {
-    std::lock_guard<std::mutex> guard(shared_monitor_mutex_);
-
-    return shared_monitor_;
+  // Keep monitor ownership inside the library. Even a public weak_ptr would
+  // let callers lock it and retain the monitor past terminate_shared_monitor().
+  // Its destructor would then detach on whichever thread drops the last
+  // reference, rather than during the controlled shutdown above.
+  // Omitted handlers are ignored. Both handlers run on the dispatcher thread.
+  // Lvalues are copied. Rvalues are cleared when their handlers are taken.
+  // Keep the connection while notifications are needed and reset or destroy
+  // it outside its callbacks. Handler captures are destroyed synchronously
+  // by the thread that releases the last reference to them.
+  [[nodiscard]] static signal_slot::scoped_connection connect_shared(const handlers& callbacks) {
+    return connect_shared(handlers(callbacks));
   }
 
-  // Retrieves a snapshot of the current state, then asynchronously invokes the signals.
-  // A typical use is to call this right after setting the signals.
-  void trigger() {
+  [[nodiscard]] static signal_slot::scoped_connection connect_shared(handlers&& callbacks) {
+    if (auto m = get_shared_monitor()) {
+      return m->connect(std::move(callbacks));
+    }
+    return {};
+  }
+
+  static void async_trigger_shared() {
+    if (auto m = get_shared_monitor()) {
+      m->async_trigger();
+    }
+  }
+
+  static void set_shared_configuration(const configuration& configuration) {
+    if (auto m = get_shared_monitor()) {
+      m->set_configuration(configuration);
+    }
+  }
+
+private:
+  // Schedules snapshot retrieval on MainActor, then delivers the snapshot on
+  // the dispatcher. Requests are scoped to the current monitor generation.
+  // A typical use is to call this immediately after subscribing.
+  void async_trigger() {
     if (active_.load()) {
       pqrs_osx_accessibility_monitor_trigger(generation_);
     }
@@ -186,8 +233,7 @@ public:
   // polling tasks, and cached snapshots are synchronously cleared before the
   // new configuration is applied.
   void set_configuration(const configuration& configuration) {
-    // A caller may still hold a shared_ptr after terminate_shared_monitor.
-    // Never let such a stale reference reactivate the process-wide Swift monitor.
+    // Do not reactivate the process-wide Swift monitor during termination.
     if (!active_.load()) {
       return;
     }
@@ -202,15 +248,20 @@ public:
   }
 
 private:
+  static std::shared_ptr<monitor> get_shared_monitor() {
+    std::lock_guard<std::mutex> guard(shared_monitor_mutex_);
+    return shared_monitor_;
+  }
+
   static void static_cpp_callback(int32_t force,
                                   const pqrs_osx_accessibility_snapshot* snapshot) {
-    if (auto m = get_shared_monitor().lock()) {
+    if (auto m = get_shared_monitor()) {
       m->cpp_callback(force, snapshot);
     }
   }
 
-  static pqrs::not_null_shared_ptr_t<application> make_application(const pqrs_osx_accessibility_snapshot& snapshot) {
-    pqrs::not_null_shared_ptr_t<application> result(std::make_shared<application>());
+  static application_snapshot make_application(const pqrs_osx_accessibility_snapshot& snapshot) {
+    auto result = std::make_shared<application>();
 
     if (snapshot.application_name) {
       result->set_name(snapshot.application_name);
@@ -242,8 +293,8 @@ private:
     return result;
   }
 
-  static pqrs::not_null_shared_ptr_t<focused_ui_element> make_focused_ui_element(const pqrs_osx_accessibility_snapshot& snapshot) {
-    pqrs::not_null_shared_ptr_t<focused_ui_element> result(std::make_shared<focused_ui_element>());
+  static focused_ui_element_snapshot make_focused_ui_element(const pqrs_osx_accessibility_snapshot& snapshot) {
+    auto result = std::make_shared<focused_ui_element>();
 
     if (snapshot.role) {
       result->set_role(snapshot.role);
@@ -289,15 +340,15 @@ private:
     auto current_focused_ui_element = make_focused_ui_element(*snapshot);
 
     enqueue_to_dispatcher([this, forced, current_application, current_focused_ui_element] {
-      // `force` is non-zero when trigger() explicitly requests callbacks even if the snapshot is unchanged.
+      // `force` is non-zero when async_trigger() explicitly requests callbacks even if the snapshot is unchanged.
       if (forced || *last_application_ != *current_application) {
         last_application_ = current_application;
-        frontmost_application_changed(current_application);
+        notifications_(current_application);
       }
 
       if (forced || *last_focused_ui_element_ != *current_focused_ui_element) {
         last_focused_ui_element_ = current_focused_ui_element;
-        focused_ui_element_changed(current_focused_ui_element);
+        notifications_(current_focused_ui_element);
       }
     });
   }
@@ -307,8 +358,9 @@ private:
   // Distinguishes delayed operations from a previous shared monitor instance.
   static inline std::atomic_uint64_t next_generation_{1};
 
-  pqrs::not_null_shared_ptr_t<application> last_application_{std::make_shared<application>()};
-  pqrs::not_null_shared_ptr_t<focused_ui_element> last_focused_ui_element_{std::make_shared<focused_ui_element>()};
+  signal_slot::signal<void(const notification&)> notifications_;
+  application_snapshot last_application_{std::make_shared<const application>()};
+  focused_ui_element_snapshot last_focused_ui_element_{std::make_shared<const focused_ui_element>()};
   const uint64_t generation_{next_generation_.fetch_add(1)};
   std::atomic_bool active_{false};
 };

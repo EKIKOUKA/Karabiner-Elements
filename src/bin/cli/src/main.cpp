@@ -8,7 +8,6 @@
 #include "constants.hpp"
 #include "core_service_daemon_client.hpp"
 #include "dispatcher_utility.hpp"
-#include "duktape_utility.hpp"
 #include "environment_variable_utility.hpp"
 #include "filesystem_utility.hpp"
 #include "json_utility.hpp"
@@ -21,6 +20,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <pqrs/duktape.hpp>
 #include <pqrs/filesystem.hpp>
 #include <pqrs/gsl.hpp>
 #include <pqrs/thread_wait.hpp>
@@ -34,7 +34,7 @@ void apply_core_configuration_function(std::function<void(pqrs::not_null_shared_
                                       geteuid(),
                                       krbn::core_configuration::error_handling::loose);
 
-  monitor.core_configuration_updated.connect([wait, function](auto&& weak_core_configuration) {
+  auto core_configuration_updated_connection = monitor.core_configuration_updated.connect([wait, function](auto&& weak_core_configuration) {
     if (auto core_configuration = weak_core_configuration.lock()) {
       function(core_configuration);
     }
@@ -80,17 +80,17 @@ void list_connected_devices() {
 
     krbn::core_service_daemon_client client;
 
-    client.connect_failed.connect([&wait](auto&& error_code) {
+    auto connect_failed_connection = client.connect_failed.connect([&wait](auto&& error_code) {
       std::cerr << "list-connected-devices error:" << error_code << std::endl;
       wait->notify();
     });
 
-    client.connected.connect([&client] {
+    auto connected_connection = client.connected.connect([&client] {
       client.async_observe_connected_devices();
     });
 
-    client.received.connect([&wait](auto&& operation_type,
-                                    auto&& json) {
+    auto received_connection = client.received.connect([&wait](auto&& operation_type,
+                                                               auto&& json) {
       try {
         switch (operation_type) {
           case krbn::operation_type::connected_devices: {
@@ -123,17 +123,17 @@ void list_system_variables() {
 
     krbn::core_service_daemon_client client;
 
-    client.connect_failed.connect([&wait](auto&& error_code) {
+    auto connect_failed_connection = client.connect_failed.connect([&wait](auto&& error_code) {
       std::cerr << "list-system-variables error:" << error_code << std::endl;
       wait->notify();
     });
 
-    client.connected.connect([&client] {
+    auto connected_connection = client.connected.connect([&client] {
       client.async_get_system_variables();
     });
 
-    client.received.connect([&wait](auto&& operation_type,
-                                    auto&& json) {
+    auto received_connection = client.received.connect([&wait](auto&& operation_type,
+                                                               auto&& json) {
       try {
         switch (operation_type) {
           case krbn::operation_type::system_variables: {
@@ -166,17 +166,17 @@ void list_multitouch_extension_variables() {
 
     krbn::core_service_daemon_client client;
 
-    client.connect_failed.connect([&wait](auto&& error_code) {
+    auto connect_failed_connection = client.connect_failed.connect([&wait](auto&& error_code) {
       std::cerr << "list-multitouch-extension-variables error:" << error_code << std::endl;
       wait->notify();
     });
 
-    client.connected.connect([&client] {
+    auto connected_connection = client.connected.connect([&client] {
       client.async_get_multitouch_extension_variables();
     });
 
-    client.received.connect([&wait](auto&& operation_type,
-                                    auto&& json) {
+    auto received_connection = client.received.connect([&wait](auto&& operation_type,
+                                                               auto&& json) {
       try {
         switch (operation_type) {
           case krbn::operation_type::multitouch_extension_variables: {
@@ -210,11 +210,11 @@ void set_variables(const std::string& variables) {
     auto wait = pqrs::make_thread_wait();
 
     krbn::core_service_daemon_client client;
-    client.connect_failed.connect([wait](auto&& error_code) {
+    auto connect_failed_connection = client.connect_failed.connect([wait](auto&& error_code) {
       std::cerr << "set-variables error:" << error_code << std::endl;
       wait->notify();
     });
-    client.connected.connect([&client, &json, wait] {
+    auto connected_connection = client.connected.connect([&client, &json, wait] {
       client.async_set_variables_with_completion_handler(
           json,
           [wait](auto&&) {
@@ -277,17 +277,17 @@ void show_settings_window_guidance() {
 
     krbn::console_user_server_client client;
 
-    client.connect_failed.connect([&wait](auto&& error_code) {
+    auto connect_failed_connection = client.connect_failed.connect([&wait](auto&& error_code) {
       std::cerr << "show-settings-window-guidance error:" << error_code << std::endl;
       wait->notify();
     });
 
-    client.connected.connect([&client] {
+    auto connected_connection = client.connected.connect([&client] {
       client.async_get_settings_window_guidance();
     });
 
-    client.received.connect([&wait](auto&& operation_type,
-                                    auto&& json) {
+    auto received_connection = client.received.connect([&wait](auto&& operation_type,
+                                                               auto&& json) {
       switch (operation_type) {
         case krbn::operation_type::settings_window_guidance: {
           std::cout << krbn::json_utility::dump(json.at("settings_window_guidance")) << std::endl;
@@ -506,7 +506,7 @@ int main(int argc, char** argv) {
       if (parse_result.count(key)) {
         krbn::cli::set_variables_from_stdin::runner runner(
             parse_result["verbose"].as<bool>());
-        exit_code = runner.run(std::cin);
+        exit_code = runner.run();
         goto finish;
       }
     }
@@ -630,11 +630,11 @@ int main(int argc, char** argv) {
         try {
           if (auto contents = pqrs::filesystem::read_file(file_path,
                                                           {
-                                                              .max_size = krbn::duktape_utility::max_input_bytes,
+                                                              .max_size = pqrs::duktape::max_input_bytes,
                                                           })) {
             std::string code((*contents)->begin(),
                              (*contents)->end());
-            auto result = krbn::duktape_utility::eval_string_to_json(code, false);
+            auto result = pqrs::duktape::eval_string_to_json(code, false);
             pqrs::json::requires_object(result.json, "javascript result");
             std::cout << krbn::json_utility::dump(result.json) << std::endl;
           } else {
@@ -658,7 +658,7 @@ int main(int argc, char** argv) {
         for (const auto& glob_pattern : glob_patterns) {
           for (const auto& file_path : glob::glob(glob_pattern)) {
             try {
-              auto log_messages = krbn::duktape_utility::eval_file_with_fs_access(file_path);
+              auto log_messages = pqrs::duktape::eval_file_with_fs_access(file_path);
               if (!log_messages.empty()) {
                 std::cout << log_messages << std::endl;
               }

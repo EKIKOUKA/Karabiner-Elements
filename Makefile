@@ -37,8 +37,7 @@ clean-launch-services-database:
 
 gitclean:
 	git clean -f -x -d
-	(cd vendor/cpm-cmake-package-lock && git clean -f -x -d)
-	(cd vendor/Karabiner-DriverKit-VirtualHIDDevice && git clean -f -x -d)
+	(cd vendor/vendor-package-manager && git clean -f -x -d)
 
 notarize:
 	xcrun notarytool \
@@ -51,7 +50,13 @@ notarize:
 staple:
 	xcrun stapler staple Karabiner-Elements-$(VERSION).dmg
 
-format: clang-format swift-format shell-format ruff-format prettier-format test-json-format simple-modifications-format localization-format
+.PHONY: format
+format: clang-format swift-format shell-format ruff-format prettier-format test-json-format simple-modifications-format localization-format xcode-project-format
+	clang-format -i -- vendor/pqrs-vendor-lock.json
+
+.PHONY: xcode-project-format
+xcode-project-format:
+	find src/apps src/bin appendix -name build -prune -o -type f -name '*.xcproj' -print0 | xargs -0 -n 1 sh -c 'xcrun xcprojformatter --update "$$(dirname "$$0")"'
 
 clang-format:
 	git ls-files -z -- $(CLANG_FORMAT_FILES) | xargs -0 clang-format -i

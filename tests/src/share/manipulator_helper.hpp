@@ -12,8 +12,9 @@
 #include <boost/ut.hpp>
 #include <filesystem>
 #include <fstream>
-#include <nod/nod.hpp>
 #include <pqrs/json.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
+#include <pqrs/signal_slot/signal.hpp>
 #include <pqrs/thread_wait.hpp>
 #include <stdexcept>
 #include <string_view>
@@ -22,22 +23,16 @@ namespace krbn::unit_testing {
 using namespace boost::ut;
 using namespace boost::ut::literals;
 
-class manipulator_helper final : pqrs::dispatcher::extra::dispatcher_client {
+class manipulator_helper final : pqrs::dispatcher::dispatcher_client {
 
 public:
-  manipulator_helper() : pseudo_time_source_(std::make_shared<pqrs::dispatcher::pseudo_time_source>()) {
-    if (auto d = weak_dispatcher_.lock()) {
-      original_weak_time_source_ = d->lock_weak_time_source();
-      d->set_weak_time_source(pqrs::make_weak(pseudo_time_source_));
-    }
-  }
+  manipulator_helper(pqrs::not_null_shared_ptr_t<pqrs::dispatcher::pseudo_time_source> pseudo_time_source,
+                     std::weak_ptr<pqrs::dispatcher::dispatcher> weak_dispatcher)
+      : dispatcher_client(weak_dispatcher),
+        pseudo_time_source_(std::move(pseudo_time_source)) {}
 
   ~manipulator_helper() override {
-    detach_from_dispatcher([this] {
-      if (auto d = weak_dispatcher_.lock()) {
-        d->set_weak_time_source(original_weak_time_source_);
-      }
-    });
+    detach_from_dispatcher();
   }
 
   enum class result_type {
@@ -82,8 +77,8 @@ public:
       pseudo_time_source_->set_now(pqrs::dispatcher::time_point(std::chrono::milliseconds(0)));
 
       auto core_configuration = std::make_shared<krbn::core_configuration::core_configuration>();
-      auto notification_message_manager = std::make_shared<krbn::notification_message_manager>();
-      auto caps_lock_led_override_manager = std::make_shared<krbn::caps_lock_led_override_manager>();
+      auto notification_message_manager = std::make_shared<krbn::notification_message_manager>(weak_dispatcher_);
+      auto caps_lock_led_override_manager = std::make_shared<krbn::caps_lock_led_override_manager>(weak_dispatcher_);
       auto connector = std::make_shared<manipulator::manipulator_managers_connector>();
       auto manipulator_managers = std::make_shared<std::vector<pqrs::not_null_shared_ptr_t<manipulator::manipulator_manager>>>();
       auto event_queues = std::make_shared<std::vector<pqrs::not_null_shared_ptr_t<event_queue::queue>>>();
@@ -97,14 +92,15 @@ public:
 
         for (const auto& j : stage.get_ref<const nlohmann::json::array_t&>()) {
           auto parameters = std::make_shared<core_configuration::details::complex_modifications_parameters>();
-          if (auto values = pqrs::json::find_json(j, "parameters")) {
-            parameters->update(values->value(), core_configuration::error_handling::loose);
+          if (auto values = j.find("parameters"); values != j.end()) {
+            parameters->update(*values, core_configuration::error_handling::loose);
           }
           auto m = manipulator::manipulator_factory::make_manipulator(j,
-                                                                      parameters);
+                                                                      parameters,
+                                                                      weak_dispatcher_);
 
-          if (auto conditions = pqrs::json::find_array(j, "conditions")) {
-            for (const auto& c : conditions->value()) {
+          if (auto conditions = j.find("conditions"); conditions != j.end() && conditions->is_array()) {
+            for (const auto& c : *conditions) {
               m->push_back_condition(krbn::manipulator::condition_factory::make_condition(c));
             }
           }
@@ -153,7 +149,8 @@ public:
         to_event_definitions.push_back(std::make_shared<manipulator::to_event_definition>(to_json));
 
         auto m = std::make_shared<manipulator::manipulators::basic::basic>(manipulator::manipulators::basic::from_event_definition(from_json),
-                                                                           to_event_definitions);
+                                                                           to_event_definitions,
+                                                                           weak_dispatcher_);
         m->push_back_condition(manipulator::condition_factory::make_event_changed_if_condition(false));
 
         manipulator_managers->back()->push_back_manipulator(m);
@@ -179,7 +176,8 @@ public:
             std::make_shared<krbn::manipulator::manipulators::post_event_to_virtual_devices::post_event_to_virtual_devices>(
                 std::weak_ptr<krbn::console_user_server_peer>(),
                 notification_message_manager,
-                caps_lock_led_override_manager);
+                caps_lock_led_override_manager,
+                weak_dispatcher_);
 
         manipulator_managers->push_back(std::make_shared<manipulator::manipulator_manager>());
         manipulator_managers->back()->push_back_manipulator(post_event_to_virtual_devices_manipulator);
@@ -194,7 +192,7 @@ public:
 
       // Run manipulators
 
-      nod::scoped_connection input_event_arrived_connection = krbn_notification_center::get_instance().input_event_arrived.connect([this, core_configuration, connector] {
+      pqrs::signal_slot::scoped_connection input_event_arrived_connection = krbn_notification_center::get_instance().input_event_arrived.connect([this, core_configuration, connector] {
         connector->manipulate(now_,
                               core_configuration);
       });
@@ -204,16 +202,16 @@ public:
 
       for (const auto& j : input_events) {
         enqueue_to_dispatcher([this, core_configuration, connector, event_queues, post_event_to_virtual_devices_manipulator, j, &pause_manipulation, &input_presses] {
-          if (auto s = pqrs::json::find<std::string>(j, "action")) {
+          if (auto s = krbn::json_utility::find_optional<std::string>(j, "action")) {
             if (*s == "invalidate_manipulators") {
               connector->invalidate_manipulators();
             } else if (*s == "invoke_dispatcher") {
-              if (auto t = pqrs::json::find<uint64_t>(j, "time_stamp")) {
+              if (auto t = krbn::json_utility::find_optional<uint64_t>(j, "time_stamp")) {
                 advance_now(std::chrono::milliseconds(*t));
               }
             } else if (*s == "manipulate") {
               absolute_time_point time_stamp(0);
-              if (auto t = pqrs::json::find<uint64_t>(j, "time_stamp")) {
+              if (auto t = krbn::json_utility::find_optional<uint64_t>(j, "time_stamp")) {
                 auto ms = std::chrono::milliseconds(*t);
                 time_stamp = absolute_time_point(0) +
                              pqrs::osx::chrono::make_absolute_time_duration(ms);
@@ -224,7 +222,7 @@ public:
                                     core_configuration);
             }
 
-          } else if (auto v = pqrs::json::find<bool>(j, "pause_manipulation")) {
+          } else if (auto v = krbn::json_utility::find_optional<bool>(j, "pause_manipulation")) {
             pause_manipulation = *v;
             if (!pause_manipulation) {
               if (core_configuration->get_global_configuration().get_reorder_same_timestamp_input_events_to_prioritize_modifiers()) {
@@ -234,10 +232,10 @@ public:
                                     core_configuration);
             }
 
-          } else if (auto v = pqrs::json::find<bool>(j, "reorder_same_timestamp_input_events_to_prioritize_modifiers")) {
+          } else if (auto v = krbn::json_utility::find_optional<bool>(j, "reorder_same_timestamp_input_events_to_prioritize_modifiers")) {
             core_configuration->get_global_configuration().set_reorder_same_timestamp_input_events_to_prioritize_modifiers(*v);
 
-          } else if (auto v = pqrs::json::find<int>(j, "delay_milliseconds_before_sleep_shortcut")) {
+          } else if (auto v = krbn::json_utility::find_optional<int>(j, "delay_milliseconds_before_sleep_shortcut")) {
             core_configuration->get_global_configuration().set_delay_milliseconds_before_sleep_shortcut(*v);
             if (post_event_to_virtual_devices_manipulator) {
               post_event_to_virtual_devices_manipulator->set_sleep_shortcut_delay(
@@ -284,9 +282,9 @@ public:
 
         flush_immediate_dispatcher_jobs();
 
-        if (auto s = pqrs::json::find<std::string>(j, "action")) {
+        if (auto s = krbn::json_utility::find_optional<std::string>(j, "action")) {
           if (*s == "invoke_dispatcher") {
-            if (auto t = pqrs::json::find<uint64_t>(j, "time_stamp")) {
+            if (auto t = krbn::json_utility::find_optional<uint64_t>(j, "time_stamp")) {
               auto ms = std::chrono::milliseconds(*t);
 
               enqueue_to_dispatcher([this, ms] {
@@ -331,7 +329,7 @@ public:
       const auto expected = json_utility::parse_jsonc(ifs);
       expect(actual.dump() == expected.dump()) << result_path.string();
 
-      input_event_arrived_connection.disconnect();
+      input_event_arrived_connection.reset();
 
       manipulator_managers->clear();
       post_event_to_virtual_devices_manipulator = nullptr;
@@ -363,7 +361,6 @@ private:
     }
   }
 
-  std::weak_ptr<pqrs::dispatcher::time_source> original_weak_time_source_;
   pqrs::not_null_shared_ptr_t<pqrs::dispatcher::pseudo_time_source> pseudo_time_source_;
   absolute_time_point now_;
 };

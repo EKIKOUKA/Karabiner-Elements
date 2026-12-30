@@ -6,6 +6,7 @@
 #include "run_loop_thread_utility.hpp"
 #include "termination_signal_monitor.hpp"
 #include <iostream>
+#include <pqrs/signal_slot/scoped_connections.hpp>
 #include <pqrs/thread_wait.hpp>
 #include <thread>
 #include <unistd.h>
@@ -13,35 +14,41 @@
 namespace {
 auto global_wait = pqrs::make_thread_wait();
 
-class components_manager final : public pqrs::dispatcher::extra::dispatcher_client {
+class components_manager final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+
 public:
   components_manager(const components_manager&) = delete;
 
-  components_manager() {
-    client_ = std::make_unique<krbn::console_user_server_client>();
+  components_manager()
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()) {
+    dispatcher_client_constructor_guard_.initialize([&] {
+      client_ = std::make_unique<krbn::console_user_server_client>();
 
-    client_->connected.connect([this] {
-      std::cerr << "console_user_server_client connected" << std::endl;
-      client_->async_get_frontmost_application_history();
-    });
+      client_connections_.add(client_->connected.connect([this] {
+        std::cerr << "console_user_server_client connected" << std::endl;
+        client_->async_get_frontmost_application_history();
+      }));
 
-    client_->connect_failed.connect([](auto&&) {
-      std::cerr << "console_user_server_client connect_failed" << std::endl;
-    });
+      client_connections_.add(client_->connect_failed.connect([](auto&&) {
+        std::cerr << "console_user_server_client connect_failed" << std::endl;
+      }));
 
-    client_->closed.connect([] {
-      std::cerr << "console_user_server_client closed" << std::endl;
-    });
+      client_connections_.add(client_->closed.connect([] {
+        std::cerr << "console_user_server_client closed" << std::endl;
+      }));
 
-    client_->received.connect([](auto&& operation_type, auto&& json) {
-      if (operation_type == krbn::operation_type::frontmost_application_history) {
-        std::cout << krbn::json_utility::dump(json.at("frontmost_application_history")) << std::endl;
-      }
+      client_connections_.add(client_->received.connect([](auto&& operation_type, auto&& json) {
+        if (operation_type == krbn::operation_type::frontmost_application_history) {
+          std::cout << krbn::json_utility::dump(json.at("frontmost_application_history")) << std::endl;
+        }
+      }));
     });
   }
 
   ~components_manager() override {
     detach_from_dispatcher([this] {
+      client_connections_.reset();
       client_ = nullptr;
     });
   }
@@ -54,6 +61,7 @@ public:
 
 private:
   std::unique_ptr<krbn::console_user_server_client> client_;
+  pqrs::signal_slot::scoped_connections client_connections_;
 };
 } // namespace
 
@@ -79,7 +87,9 @@ int main() {
               [] {
                 return std::make_unique<components_manager>();
               },
-          .termination_completion_handler = [] { global_wait->notify(); },
+          .termination_completion_handler = [] {
+            global_wait->notify();
+          },
       });
 
   krbn::termination_signal_monitor signal_monitor([](int) {

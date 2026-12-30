@@ -1,11 +1,15 @@
 #pragma once
 
+#include "event_queue/entry.hpp"
 #include "exprtk_utility.hpp"
 #include "logger.hpp"
 #include "types/device_id.hpp"
+#include <CoreFoundation/CoreFoundation.h>
 #include <deque>
 #include <memory>
 #include <pqrs/dispatcher.hpp>
+#include <pqrs/signal_slot/scoped_connections.hpp>
+#include <pqrs/signal_slot/signal.hpp>
 #include <unordered_map>
 #include <vector>
 
@@ -23,15 +27,15 @@ namespace krbn::core_service::daemon::device_grabber_details {
 //   It is also known that Hall Effect Joysticks repeat minute value changes in the neutral position.
 //   We should ignore these values.
 //
-class game_pad_stick_converter final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class game_pad_stick_converter final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   //
   // Signals (invoked from the dispatcher thread)
   //
 
-  typedef nod::signal<void(pqrs::not_null_shared_ptr_t<const event_queue::entry>)> pointing_motion_arrived_t;
+  typedef pqrs::signal_slot::signal<void(pqrs::not_null_shared_ptr_t<const event_queue::entry>)> pointing_motion_arrived_t;
 
   pointing_motion_arrived_t pointing_motion_arrived;
 
@@ -66,21 +70,21 @@ public:
     double value_{0.0}; // -1.0 ... 1.0
   };
 
-  class stick final : public pqrs::dispatcher::extra::dispatcher_client {
-    pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+  class stick final : public pqrs::dispatcher::dispatcher_client {
+    pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
   public:
     //
     // Signals (invoked from the dispatcher thread)
     //
 
-    nod::signal<void()> values_updated;
+    pqrs::signal_slot::signal<void()> values_updated;
 
     //
     // Methods
     //
 
-    stick() {
+    stick() : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()) {
       dispatcher_client_constructor_guard_.initialize();
     }
 
@@ -241,7 +245,8 @@ public:
 
   game_pad_stick_converter(pqrs::not_null_shared_ptr_t<device_properties> device_properties,
                            pqrs::not_null_shared_ptr_t<const core_configuration::core_configuration> core_configuration)
-      : device_properties_(device_properties),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        device_properties_(device_properties),
         core_configuration_(core_configuration),
         x_formula_(exprtk_utility::compile("")),
         y_formula_(exprtk_utility::compile("")),
@@ -251,20 +256,21 @@ public:
         [&] {
           set_core_configuration(core_configuration);
 
-          xy_.values_updated.connect([this]() {
+          stick_connections_.add(xy_.values_updated.connect([this]() {
             auto interval = xy_.get_continued_movement_interval_milliseconds();
             update_continued_movement_timer(continued_movement_mode::xy, interval);
-          });
+          }));
 
-          wheels_.values_updated.connect([this]() {
+          stick_connections_.add(wheels_.values_updated.connect([this]() {
             auto interval = wheels_.get_continued_movement_interval_milliseconds();
             update_continued_movement_timer(continued_movement_mode::wheels, interval);
-          });
+          }));
         });
   }
 
   ~game_pad_stick_converter() {
     detach_from_dispatcher([this] {
+      stick_connections_.reset();
       continued_movement_timer_.stop();
     });
   }
@@ -634,5 +640,6 @@ private:
 
   // Construct after potentially throwing members; destruction requires detach.
   pqrs::dispatcher::extra::timer continued_movement_timer_{*this};
+  pqrs::signal_slot::scoped_connections stick_connections_;
 };
 } // namespace krbn::core_service::daemon::device_grabber_details

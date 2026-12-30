@@ -252,6 +252,7 @@ struct SettingsConfiguration: Decodable {
       var keyboardTypeV2: String
       var mouseKeyXyScale: Int
       var indicateStickyModifierKeysState: Bool
+      var disableCapsLockDelay: Bool
     }
 
     var ignorePointingDeviceEventsByDefault: Bool

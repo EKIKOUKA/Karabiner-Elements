@@ -94,12 +94,34 @@ int main() {
     expect(rejected == 1_i);
   };
 
+  "stop_from_drained_completion_does_not_deadlock"_test = [] {
+    int completions = 0;
+    settings_configuration_store store({
+        .updated = [](const auto&) {},
+        .save = [](auto&) {},
+    });
+    std::promise<void> done;
+    store.enqueue_to_dispatcher([&] {
+      store.async_execute({{"action", "snapshot"}}, [&](const auto&) {
+        ++completions;
+        store.stop();
+      });
+      // The request is accepted, but its queued job has not run yet.
+      store.stop();
+      done.set_value();
+    });
+    expect(done.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    expect(completions == 1_i);
+  };
+
   "commands_require_a_loaded_configuration"_test = [] {
     int saves = 0;
     std::vector<nlohmann::json> responses;
     settings_configuration_store store({
         .updated = [](const auto&) {},
-        .save = [&](auto&) { ++saves; },
+        .save = [&](auto&) {
+          ++saves;
+        },
     });
     std::promise<void> done;
     store.enqueue_to_dispatcher([&] {
@@ -131,7 +153,9 @@ int main() {
     std::vector<nlohmann::json> responses;
     settings_configuration_store store({
         .updated = [](const auto&) {},
-        .save = [&](auto&) { ++saves; },
+        .save = [&](auto&) {
+          ++saves;
+        },
     });
     std::promise<void> done;
     store.enqueue_to_dispatcher([&] {
@@ -226,7 +250,9 @@ int main() {
     std::vector<nlohmann::json> responses;
     std::vector<nlohmann::json> notifications;
     settings_configuration_store store({
-        .updated = [&](const auto& value) { notifications.push_back(value); },
+        .updated = [&](const auto& value) {
+          notifications.push_back(value);
+        },
         .save = [](auto&) {},
     });
     std::promise<void> done;
@@ -298,7 +324,9 @@ int main() {
     int saves = 0;
     settings_configuration_store store({
         .updated = [](const auto&) {},
-        .save = [&](auto&) { ++saves; },
+        .save = [&](auto&) {
+          ++saves;
+        },
     });
     std::promise<void> done;
     store.enqueue_to_dispatcher([&] {
@@ -338,7 +366,9 @@ int main() {
     int saves = 0;
     settings_configuration_store store({
         .updated = [](const auto&) {},
-        .save = [&](auto&) { ++saves; },
+        .save = [&](auto&) {
+          ++saves;
+        },
     });
     std::promise<void> done;
     store.enqueue_to_dispatcher([&] {
@@ -469,7 +499,8 @@ int main() {
         .updated = [](const auto&) {},
         .save = [&](auto& configuration) {
           const auto& value = configuration.get_selected_profile().get_device(identifiers)->get_logitech_hidpp();
-          saved_logitech_hidpp = value ? std::optional(value->to_json()) : std::nullopt; },
+          saved_logitech_hidpp = value ? std::optional(value->to_json()) : std::nullopt;
+        },
     });
     const auto device = identifiers.to_normalized_json().dump();
 

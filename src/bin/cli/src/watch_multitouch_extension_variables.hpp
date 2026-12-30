@@ -7,38 +7,40 @@
 #include <iostream>
 #include <memory>
 #include <pqrs/dispatcher.hpp>
+#include <pqrs/signal_slot/scoped_connections.hpp>
 #include <pqrs/thread_wait.hpp>
 
 namespace krbn::cli::watch_multitouch_extension_variables {
-class components_manager final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class components_manager final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   components_manager(const components_manager&) = delete;
 
   explicit components_manager(int interval)
-      : interval_(interval),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        interval_(interval),
         client_(std::make_unique<core_service_daemon_client>()) {
     dispatcher_client_constructor_guard_.initialize(
         [&] {
-          client_->connected.connect([this] {
+          client_connections_.add(client_->connected.connect([this] {
             timer_.start(
                 [this] {
                   client_->async_get_multitouch_extension_variables();
                 },
                 std::chrono::milliseconds(interval_));
-          });
+          }));
 
-          client_->connect_failed.connect([this](auto&&) {
+          client_connections_.add(client_->connect_failed.connect([this](auto&&) {
             timer_.stop();
-          });
+          }));
 
-          client_->closed.connect([this] {
+          client_connections_.add(client_->closed.connect([this] {
             timer_.stop();
-          });
+          }));
 
-          client_->received.connect([this](auto&& operation_type,
-                                           auto&& json) {
+          client_connections_.add(client_->received.connect([this](auto&& operation_type,
+                                                                   auto&& json) {
             try {
               switch (operation_type) {
                 case operation_type::multitouch_extension_variables: {
@@ -57,13 +59,14 @@ public:
               std::cerr << "watch-multitouch-extension-variables error:" << std::endl
                         << e.what() << std::endl;
             }
-          });
+          }));
         });
   }
 
   ~components_manager() override {
     detach_from_dispatcher([this] {
       timer_.stop();
+      client_connections_.reset();
       client_ = nullptr;
     });
   }
@@ -76,6 +79,7 @@ private:
   int interval_;
   std::string output_json_string_;
   std::unique_ptr<core_service_daemon_client> client_;
+  pqrs::signal_slot::scoped_connections client_connections_;
 
   // Construct after potentially throwing members; destruction requires detach.
   pqrs::dispatcher::extra::timer timer_{*this};
@@ -90,7 +94,9 @@ inline int run(int interval) {
               [interval] {
                 return std::make_unique<components_manager>(interval);
               },
-          .termination_completion_handler = [termination_wait] { termination_wait->notify(); },
+          .termination_completion_handler = [termination_wait] {
+            termination_wait->notify();
+          },
       });
 
   termination_signal_monitor signal_monitor([&termination_signal](int signal_number) {

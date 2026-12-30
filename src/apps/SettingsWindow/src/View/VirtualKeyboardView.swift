@@ -14,6 +14,17 @@ struct VirtualKeyboardView: View {
           .frame(maxWidth: .infinity, alignment: .leading)
         }
 
+        GroupBox {
+          Toggle(
+            isOn: $settings.configuration.selectedProfile.virtualHidKeyboard.disableCapsLockDelay
+          ) {
+            AppLocalizedText("settings.virtual_keyboard.disable_caps_lock_delay")
+          }
+          .switchToggleStyle()
+          .padding()
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
         GroupBox(label: AppLocalizedText("settings.virtual_keyboard.mouse_key")) {
           VStack(alignment: .leading, spacing: 12.0) {
             HStack {

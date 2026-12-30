@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct ExpertView: View {
-  @AppLocalizationContext private var localized
   @ObservedObject private var settings = Settings.shared
 
   private var defaults: SettingsConfiguration.Defaults {
@@ -32,17 +31,7 @@ struct ExpertView: View {
         GroupBox(label: AppLocalizedText("settings.expert.title")) {
           VStack(alignment: .leading, spacing: 4.0) {
             Toggle(isOn: $settings.configuration.globalConfiguration.unsafeUi) {
-              AppLocalizedText([
-                "settings.expert.unsafe_ui",
-                " ",
-                .init(
-                  "settings.general.defaults.value",
-                  arguments: [
-                    "value": localized(
-                      defaults.globalConfiguration.unsafeUi ? "shared.value.on" : "shared.value.off"
-                    )
-                  ]),
-              ])
+              AppLocalizedText("settings.expert.unsafe_ui")
             }
             .switchToggleStyle()
 
@@ -61,17 +50,7 @@ struct ExpertView: View {
             isOn: $settings.configuration.selectedProfile
               .modifyPointingDeviceEventsByDefault
           ) {
-            AppLocalizedText([
-              "settings.expert.modify_pointing_by_default",
-              " ",
-              .init(
-                "settings.general.defaults.value",
-                arguments: [
-                  "value": localized(
-                    defaults.selectedProfile.modifyPointingDeviceEventsByDefault
-                      ? "shared.value.on" : "shared.value.off")
-                ]),
-            ])
+            AppLocalizedText("settings.expert.modify_pointing_by_default")
           }
           .switchToggleStyle()
           .padding()
@@ -81,62 +60,22 @@ struct ExpertView: View {
         GroupBox(label: AppLocalizedText("settings.expert.additional_device_identifier_fields")) {
           VStack(alignment: .leading, spacing: 8.0) {
             Toggle(isOn: additionalDeviceIdentifierFieldBinding("device_address")) {
-              AppLocalizedText([
-                "settings.expert.device_identifier_field.device_address",
-                " ",
-                .init(
-                  "settings.general.defaults.value",
-                  arguments: [
-                    "value": localized(
-                      defaults.globalConfiguration.additionalDeviceIdentifierFields.contains(
-                        "device_address") ? "shared.value.on" : "shared.value.off")
-                  ]),
-              ])
+              AppLocalizedText("settings.expert.device_identifier_field.device_address")
             }
             .toggleStyle(.checkbox)
 
             Toggle(isOn: additionalDeviceIdentifierFieldBinding("location_id")) {
-              AppLocalizedText([
-                "settings.expert.device_identifier_field.location_id",
-                " ",
-                .init(
-                  "settings.general.defaults.value",
-                  arguments: [
-                    "value": localized(
-                      defaults.globalConfiguration.additionalDeviceIdentifierFields.contains(
-                        "location_id") ? "shared.value.on" : "shared.value.off")
-                  ]),
-              ])
+              AppLocalizedText("settings.expert.device_identifier_field.location_id")
             }
             .toggleStyle(.checkbox)
 
             Toggle(isOn: additionalDeviceIdentifierFieldBinding("serial_number")) {
-              AppLocalizedText([
-                "settings.expert.device_identifier_field.serial_number",
-                " ",
-                .init(
-                  "settings.general.defaults.value",
-                  arguments: [
-                    "value": localized(
-                      defaults.globalConfiguration.additionalDeviceIdentifierFields.contains(
-                        "serial_number") ? "shared.value.on" : "shared.value.off")
-                  ]),
-              ])
+              AppLocalizedText("settings.expert.device_identifier_field.serial_number")
             }
             .toggleStyle(.checkbox)
 
             Toggle(isOn: additionalDeviceIdentifierFieldBinding("transport")) {
-              AppLocalizedText([
-                "settings.expert.device_identifier_field.transport",
-                " ",
-                .init(
-                  "settings.general.defaults.value",
-                  arguments: [
-                    "value": localized(
-                      defaults.globalConfiguration.additionalDeviceIdentifierFields.contains(
-                        "transport") ? "shared.value.on" : "shared.value.off")
-                  ]),
-              ])
+              AppLocalizedText("settings.expert.device_identifier_field.transport")
             }
             .toggleStyle(.checkbox)
 
@@ -158,17 +97,7 @@ struct ExpertView: View {
                 isOn: $settings.configuration.globalConfiguration.accessibilityMonitoring
                   .frontmostApplication
               ) {
-                AppLocalizedText([
-                  "settings.expert.accessibility_monitoring.frontmost_application",
-                  " ",
-                  .init(
-                    "settings.general.defaults.value",
-                    arguments: [
-                      "value": localized(
-                        defaults.globalConfiguration.accessibilityMonitoring.frontmostApplication
-                          ? "shared.value.on" : "shared.value.off")
-                    ]),
-                ])
+                AppLocalizedText("settings.expert.accessibility_monitoring.frontmost_application")
               }
               .switchToggleStyle()
 
@@ -185,17 +114,7 @@ struct ExpertView: View {
                 isOn: $settings.configuration.globalConfiguration.accessibilityMonitoring
                   .focusedWindow
               ) {
-                AppLocalizedText([
-                  "settings.expert.accessibility_monitoring.focused_window",
-                  " ",
-                  .init(
-                    "settings.general.defaults.value",
-                    arguments: [
-                      "value": localized(
-                        defaults.globalConfiguration.accessibilityMonitoring.focusedWindow
-                          ? "shared.value.on" : "shared.value.off")
-                    ]),
-                ])
+                AppLocalizedText("settings.expert.accessibility_monitoring.focused_window")
               }
               .switchToggleStyle()
 
@@ -212,17 +131,7 @@ struct ExpertView: View {
                 isOn: $settings.configuration.globalConfiguration.accessibilityMonitoring
                   .focusedUiElement
               ) {
-                AppLocalizedText([
-                  "settings.expert.accessibility_monitoring.focused_ui_element",
-                  " ",
-                  .init(
-                    "settings.general.defaults.value",
-                    arguments: [
-                      "value": localized(
-                        defaults.globalConfiguration.accessibilityMonitoring.focusedUiElement
-                          ? "shared.value.on" : "shared.value.off")
-                    ]),
-                ])
+                AppLocalizedText("settings.expert.accessibility_monitoring.focused_ui_element")
               }
               .switchToggleStyle()
 
@@ -242,17 +151,7 @@ struct ExpertView: View {
           VStack(alignment: .leading, spacing: 20.0) {
             VStack(alignment: .leading, spacing: 4.0) {
               Toggle(isOn: $settings.configuration.globalConfiguration.enableCgeventtapFallback) {
-                AppLocalizedText([
-                  "settings.expert.enable_cgeventtap_fallback",
-                  " ",
-                  .init(
-                    "settings.general.defaults.value",
-                    arguments: [
-                      "value": localized(
-                        defaults.globalConfiguration.enableCgeventtapFallback
-                          ? "shared.value.on" : "shared.value.off")
-                    ]),
-                ])
+                AppLocalizedText("settings.expert.enable_cgeventtap_fallback")
               }
               .switchToggleStyle()
 
@@ -275,17 +174,7 @@ struct ExpertView: View {
                 isOn: $settings.configuration.globalConfiguration
                   .filterUselessEventsFromSpecificDevices
               ) {
-                AppLocalizedText([
-                  "settings.expert.filter_useless_events_from_specific_devices",
-                  " ",
-                  .init(
-                    "settings.general.defaults.value",
-                    arguments: [
-                      "value": localized(
-                        defaults.globalConfiguration.filterUselessEventsFromSpecificDevices
-                          ? "shared.value.on" : "shared.value.off")
-                    ]),
-                ])
+                AppLocalizedText("settings.expert.filter_useless_events_from_specific_devices")
               }
               .switchToggleStyle()
 
@@ -302,18 +191,7 @@ struct ExpertView: View {
                 isOn: $settings.configuration.globalConfiguration
                   .reorderSameTimestampInputEventsToPrioritizeModifiers
               ) {
-                AppLocalizedText([
-                  "settings.expert.reorder_same_timestamp_input_events_to_prioritize_modifiers",
-                  " ",
-                  .init(
-                    "settings.general.defaults.value",
-                    arguments: [
-                      "value": localized(
-                        defaults.globalConfiguration
-                          .reorderSameTimestampInputEventsToPrioritizeModifiers
-                          ? "shared.value.on" : "shared.value.off")
-                    ]),
-                ])
+                AppLocalizedText("settings.expert.reorder_same_timestamp_input_events_to_prioritize_modifiers")
               }
               .switchToggleStyle()
 

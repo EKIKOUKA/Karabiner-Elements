@@ -6,14 +6,16 @@
 #include "constants.hpp"
 #include "logger.hpp"
 #include "types.hpp"
+#include "xpc_submission_error.hpp"
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <mutex>
-#include <nod/nod.hpp>
 #include <optional>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/osx/xpc.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
+#include <pqrs/signal_slot/signal.hpp>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,8 +23,8 @@
 namespace krbn {
 namespace xpc = pqrs::osx::xpc;
 
-class xpc_client : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class xpc_client : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   struct parameters final {
@@ -34,15 +36,16 @@ public:
 
   // Signals (invoked from the shared dispatcher thread)
 
-  nod::signal<void()> connected;
-  nod::signal<void(const std::error_code&)> connect_failed;
-  nod::signal<void()> closed;
-  nod::signal<void(operation_type, const nlohmann::json&)> received;
+  pqrs::signal_slot::signal<void()> connected;
+  pqrs::signal_slot::signal<void(const std::error_code&)> connect_failed;
+  pqrs::signal_slot::signal<void()> closed;
+  pqrs::signal_slot::signal<void(operation_type, const nlohmann::json&)> received;
 
   xpc_client(const xpc_client&) = delete;
 
   explicit xpc_client(parameters parameters)
-      : parameters_(std::move(parameters)) {
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        parameters_(std::move(parameters)) {
     dispatcher_client_constructor_guard_.initialize();
   }
 
@@ -58,10 +61,10 @@ public:
   void unregister_callbacks_and_detach() {
     std::call_once(unregister_callbacks_and_detach_once_, [this] {
       detach_from_dispatcher([this] {
-        connected.disconnect_all_slots();
-        connect_failed.disconnect_all_slots();
-        closed.disconnect_all_slots();
-        received.disconnect_all_slots();
+        connected.unsafe_disconnect_all_slots();
+        connect_failed.unsafe_disconnect_all_slots();
+        closed.unsafe_disconnect_all_slots();
+        received.unsafe_disconnect_all_slots();
 
         stop();
       });
@@ -79,7 +82,7 @@ public:
       running_ = true;
       auto client_generation = ++client_generation_;
 
-      client_ = std::make_unique<xpc::client>(
+      auto created = xpc::client::make(
           weak_dispatcher_,
           xpc::client_options({
               .common_parameters = {
@@ -93,76 +96,75 @@ public:
                   .privileged = parameters_.privileged,
               },
           }));
+      if (!created) {
+        running_ = false;
+        logger::get_logger()->error("{0} has invalid XPC client options", parameters_.client_name);
+        connect_failed(std::make_error_code(std::errc::invalid_argument));
+        return;
+      }
+      client_ = std::move(*created);
 
-      client_->peer_ready.connect([this](const auto& context) {
-        peer_id_ = context.id;
-        logger::get_logger()->debug("{0} is connected.",
-                                    parameters_.client_name);
+      client_connection_ = client_->connect({
+          .client_recovery_required = [this, client_generation](const auto& request) {
+            logger::get_logger()->debug("{0} recovery required: {1}",
+                                        parameters_.client_name,
+                                        request.error.message());
 
-        enqueue_to_dispatcher([this] {
-          connected();
-        });
-      });
+            handle_client_recovery_request(request,
+                                           client_generation);
+          },
+          .connection_retry_scheduled = [this](const auto& error_code) {
+            logger::get_logger()->debug("{0} connect_failed: {1}",
+                                        parameters_.client_name,
+                                        error_code.message());
 
-      client_->connection_retry_scheduled.connect([this](const auto& error_code) {
-        logger::get_logger()->debug("{0} connect_failed: {1}",
-                                    parameters_.client_name,
-                                    error_code.message());
+            enqueue_to_dispatcher([this, error_code] {
+              connect_failed(error_code);
+            });
+          },
+          .session_started = [this](const auto& context) {
+            peer_ = context;
+            logger::get_logger()->debug("{0} is connected.",
+                                        parameters_.client_name);
 
-        enqueue_to_dispatcher([this, error_code] {
-          connect_failed(error_code);
-        });
-      });
+            enqueue_to_dispatcher([this, session = context.session] {
+              if (peer_ && peer_->session == session) {
+                connected();
+              }
+            });
+          },
+          .session_ended = [this](const auto& context, const auto& error) {
+            handle_session_ended(context.session, error);
+          },
+          .message_received = [this](const auto& context, auto&& buffer) {
+            enqueue_to_dispatcher([this, session = context.session, buffer] {
+              if (peer_ && peer_->session == session && !buffer->empty()) {
+                handle_message(buffer);
+              }
+            });
+          },
+          .request_received = [this](const auto& context, auto&& buffer) {
+            if (!peer_ || peer_->session != context.peer.session) {
+              return;
+            }
 
-      client_->peer_interrupted.connect([this](const auto& context) {
-        logger::get_logger()->debug("{0} is interrupted.",
-                                    parameters_.client_name);
+            // Reply before handling the message, since some handlers run synchronous helper commands
+            // such as service registration, which may exceed the request timeout and close the peer.
+            // This response means the request has been accepted, not fully processed.
+            if (!client_ ||
+                client_->async_reply(
+                    context.reply,
+                    std::make_shared<const std::vector<uint8_t>>(nlohmann::json::to_msgpack(nlohmann::json{
+                        {"operation_type", operation_type::none},
+                    }))) != xpc::submission_result::accepted) {
+              // A session failure is reported by its lifecycle notification.
+              return;
+            }
 
-        handle_peer_closed(context.id);
-      });
-
-      client_->peer_invalidated.connect([this](const auto& context,
-                                               const auto& error_code) {
-        logger::get_logger()->debug("{0} peer_invalidated: {1}",
-                                    parameters_.client_name,
-                                    error_code.message());
-
-        handle_peer_closed(context.id);
-      });
-
-      client_->client_recovery_required.connect([this, client_generation](const auto& request) {
-        logger::get_logger()->debug("{0} recovery required: {1}",
-                                    parameters_.client_name,
-                                    request.error.message());
-
-        handle_client_recovery_request(request,
-                                       client_generation);
-      });
-
-      client_->message_received.connect([this](const auto&, auto&& buffer) {
-        enqueue_to_dispatcher([this, buffer] {
-          if (!buffer->empty()) {
-            handle_message(buffer);
-          }
-        });
-      });
-
-      client_->request_received.connect([this](const auto& context,
-                                               auto&& buffer) {
-        // Reply before handling the message, since some handlers run synchronous helper commands
-        // such as service registration, which may exceed the request timeout and close the peer.
-        // This response means the request has been accepted, not fully processed.
-        if (client_) {
-          client_->async_reply(
-              context.reply,
-              std::make_shared<const std::vector<uint8_t>>(nlohmann::json::to_msgpack(nlohmann::json{
-                  {"operation_type", operation_type::none},
-              })));
-        }
-
-        if (!buffer->empty()) {
-          handle_message(buffer);
-        }
+            if (!buffer->empty()) {
+              handle_message(buffer);
+            }
+          },
       });
 
       client_->async_start();
@@ -184,26 +186,30 @@ protected:
   void async_request(nlohmann::json&& json,
                      request_completion_handler completion_handler = nullptr) const {
     if (!client_ ||
-        !peer_id_) {
+        !peer_) {
       if (completion_handler) {
         completion_handler(xpc::make_error_code(xpc::errc::not_ready));
       }
       return;
     }
 
-    client_->async_request(
-        xpc::client::async_request_parameters{
-            .id = *peer_id_,
+    const auto session = peer_->session;
+    const auto client_generation = client_generation_;
+    const auto submission = client_->async_request_with_context(
+        xpc::client::async_request_with_context_parameters{
+            .id = peer_->id,
             .data = std::make_shared<const std::vector<uint8_t>>(nlohmann::json::to_msgpack(json)),
-            .completion = [this, completion_handler = std::move(completion_handler)](auto result) {
-              enqueue_to_dispatcher([this, result, completion_handler = std::move(completion_handler)] {
-                if (!result) {
+            .completion = [this, client_generation, session, completion_handler](auto result, auto context) {
+              enqueue_to_dispatcher([this, client_generation, session, result, context, completion_handler] {
+                // Keep per-request completions for callers waiting for a result.
+                // The lifecycle notification logs a session failure once.
+                if (!result && !context.ended_session) {
                   logger::get_logger()->debug("{0} request failed: {1}",
                                               parameters_.client_name,
                                               result.error().message());
                 }
 
-                if (result &&
+                if (result && peer_ && peer_->session == session && client_generation_ == client_generation &&
                     !(*result)->empty()) {
                   handle_message(*result);
                 }
@@ -215,14 +221,25 @@ protected:
                 }
               });
             },
-        });
+        },
+        session);
+    if (const auto error = xpc_submission_error(submission)) {
+      // Attempted operations belong to this peer. Callers can submit new
+      // operations when connected is emitted for the next peer.
+      if (submission == xpc::submission_result::permanent_failure) {
+        logger::get_logger()->debug("{0} request submission failed: {1}", parameters_.client_name, error.message());
+      }
+      if (completion_handler) {
+        completion_handler(error);
+      }
+    }
   }
 
 private:
   void handle_client_recovery_request(const xpc::client_recovery_request& request,
                                       std::uint64_t client_generation) {
-    if (peer_id_) {
-      handle_peer_closed(*peer_id_);
+    if (peer_) {
+      handle_session_ended(peer_->session, request.error);
     } else {
       enqueue_to_dispatcher([this, error = request.error] {
         connect_failed(error);
@@ -239,7 +256,8 @@ private:
             return;
           }
 
-          peer_id_.reset();
+          peer_.reset();
+          client_connection_.reset();
           client_ = nullptr;
 
           if (action == xpc::client_recovery_action::correct_configuration) {
@@ -256,12 +274,13 @@ private:
         when_now() + std::chrono::seconds(1));
   }
 
-  void handle_peer_closed(xpc::peer_id peer_id) {
-    if (peer_id_ != peer_id) {
+  void handle_session_ended(xpc::session_id session, const std::error_code& error) {
+    if (!peer_ || peer_->session != session) {
       return;
     }
 
-    peer_id_.reset();
+    peer_.reset();
+    logger::get_logger()->debug("{0} XPC session ended: {1}", parameters_.client_name, error.message());
 
     enqueue_to_dispatcher([this] {
       closed();
@@ -292,7 +311,8 @@ private:
       return;
     }
 
-    peer_id_.reset();
+    peer_.reset();
+    client_connection_.reset();
     client_ = nullptr;
 
     logger::get_logger()->debug("{0} is stopped.",
@@ -301,9 +321,10 @@ private:
 
   parameters parameters_;
   std::unique_ptr<xpc::client> client_;
-  std::optional<xpc::peer_id> peer_id_;
+  std::optional<xpc::peer_context> peer_;
   std::uint64_t client_generation_{0};
   bool running_{false};
   std::once_flag unregister_callbacks_and_detach_once_;
+  pqrs::signal_slot::scoped_connection client_connection_;
 };
 } // namespace krbn

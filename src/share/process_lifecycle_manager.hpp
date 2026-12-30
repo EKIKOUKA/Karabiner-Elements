@@ -9,12 +9,13 @@
 #include <memory>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/osx/iokit_power_management.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
 #include <type_traits>
 #include <utility>
 
 namespace krbn {
-class process_lifecycle_manager final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class process_lifecycle_manager final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   using termination_completion_handler_t = std::function<void()>;
@@ -32,6 +33,7 @@ public:
     detach_from_dispatcher([this] {
       stop_components();
       acknowledge_pending_system_sleep();
+      power_management_monitor_connection_.reset();
       power_management_monitor_ = nullptr;
     });
   }
@@ -94,6 +96,7 @@ public:
         // while the main thread is servicing the run loop.
         manager->stop_components();
         manager->acknowledge_pending_system_sleep();
+        manager->power_management_monitor_connection_.reset();
         manager->power_management_monitor_ = nullptr;
 
         manager->termination_completion_handler_();
@@ -104,12 +107,13 @@ public:
   }
 
 private:
-  using components_manager_maker = std::function<std::unique_ptr<pqrs::dispatcher::extra::dispatcher_client>()>;
+  using components_manager_maker = std::function<std::unique_ptr<pqrs::dispatcher::dispatcher_client>()>;
 
   process_lifecycle_manager(components_manager_maker make_components_manager,
                             termination_completion_handler_t termination_completion_handler,
                             std::chrono::milliseconds system_will_sleep_delay)
-      : components_manager_maker_(std::move(make_components_manager)),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        components_manager_maker_(std::move(make_components_manager)),
         termination_completion_handler_(std::move(termination_completion_handler)),
         system_will_sleep_delay_(system_will_sleep_delay) {
     dispatcher_client_constructor_guard_.initialize(
@@ -117,60 +121,51 @@ private:
           power_management_monitor_ = std::make_unique<pqrs::osx::iokit_power_management::monitor>(weak_dispatcher_,
                                                                                                    run_loop_thread_utility::get_power_management_run_loop_thread());
 
-          power_management_monitor_->system_will_sleep.connect([this](auto&& kernel_port,
-                                                                      auto&& notification_id,
-                                                                      auto&& wait) {
-            logger::get_logger()->info("system_will_sleep");
+          power_management_monitor_connection_ = power_management_monitor_->connect({
+              .system_will_sleep = [this](auto response) {
+                logger::get_logger()->info("system_will_sleep");
 
-            stop_components();
+                stop_components();
 
-            pending_system_sleep_acknowledgement_ = [kernel_port, notification_id, wait] {
-              logger::get_logger()->info("call IOAllowPowerChange");
+                pending_system_sleep_acknowledgement_ = [response = std::move(response)] {
+                  if (!response.allow()) {
+                    logger::get_logger()->debug("system_will_sleep acknowledgement was not accepted");
+                  }
+                };
 
-              IOAllowPowerChange(kernel_port, notification_id);
+                if (!enqueue_to_dispatcher(
+                        [this] {
+                          acknowledge_pending_system_sleep();
+                        },
+                        when_now() + system_will_sleep_delay_)) {
+                  acknowledge_pending_system_sleep();
+                }
+              },
+              .system_will_power_on = [this] {
+                logger::get_logger()->info("system_will_power_on");
 
-              wait->notify();
-            };
+                start_components();
+              },
+              .system_has_powered_on = [this] {
+                logger::get_logger()->info("system_has_powered_on");
 
-            if (!enqueue_to_dispatcher(
-                    [this] {
-                      acknowledge_pending_system_sleep();
-                    },
-                    when_now() + system_will_sleep_delay_)) {
-              acknowledge_pending_system_sleep();
-            }
-          });
+                start_components();
+              },
+              .can_system_sleep = [](const auto& response) {
+                logger::get_logger()->info("can_system_sleep");
 
-          power_management_monitor_->system_will_power_on.connect([this] {
-            logger::get_logger()->info("system_will_power_on");
+                if (!response.allow()) {
+                  logger::get_logger()->debug("can_system_sleep acknowledgement was not accepted");
+                }
+              },
+              .system_will_not_sleep = [this] {
+                logger::get_logger()->info("system_will_not_sleep");
 
-            start_components();
-          });
-
-          power_management_monitor_->system_has_powered_on.connect([this] {
-            logger::get_logger()->info("system_has_powered_on");
-
-            start_components();
-          });
-
-          power_management_monitor_->can_system_sleep.connect([](auto&& kernel_port,
-                                                                 auto&& notification_id,
-                                                                 auto&& wait) {
-            logger::get_logger()->info("can_system_sleep");
-
-            IOAllowPowerChange(kernel_port, notification_id);
-
-            wait->notify();
-          });
-
-          power_management_monitor_->system_will_not_sleep.connect([this] {
-            logger::get_logger()->info("system_will_not_sleep");
-
-            start_components();
-          });
-
-          power_management_monitor_->error_occurred.connect([](auto&& message) {
-            logger::get_logger()->error("power_management_monitor_ error: {0}", message);
+                start_components();
+              },
+              .error_occurred = [](const auto& message) {
+                logger::get_logger()->error("power_management_monitor_ error: {0}", message);
+              },
           });
         });
   }
@@ -199,8 +194,9 @@ private:
   inline static std::shared_ptr<process_lifecycle_manager> instance_;
 
   components_manager_maker components_manager_maker_;
-  std::unique_ptr<pqrs::dispatcher::extra::dispatcher_client> components_manager_;
+  std::unique_ptr<pqrs::dispatcher::dispatcher_client> components_manager_;
   std::unique_ptr<pqrs::osx::iokit_power_management::monitor> power_management_monitor_;
+  pqrs::signal_slot::scoped_connection power_management_monitor_connection_;
   termination_completion_handler_t termination_completion_handler_;
   std::chrono::milliseconds system_will_sleep_delay_;
   std::function<void()> pending_system_sleep_acknowledgement_;

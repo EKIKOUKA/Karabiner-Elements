@@ -5,30 +5,24 @@
 #include "constants.hpp"
 #include "core_service/daemon/core_service_daemon_state_manager.hpp"
 #include "filesystem_utility.hpp"
-#include "hid_event_system_monitor.hpp"
 #include "logger.hpp"
 #include "process_lifecycle_manager.hpp"
 #include "receiver.hpp"
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/osx/session.hpp>
+#include <pqrs/signal_slot/scoped_connections.hpp>
 
 namespace krbn::core_service::daemon {
-class components_manager final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class components_manager final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   components_manager(const components_manager&) = delete;
 
   components_manager(std::weak_ptr<core_service_daemon_state_manager> weak_core_service_daemon_state_manager)
-      : weak_core_service_daemon_state_manager_(weak_core_service_daemon_state_manager) {
-    dispatcher_client_constructor_guard_.initialize(
-        [&] {
-          //
-          // hid_event_system_monitor_
-          //
-
-          hid_event_system_monitor_ = std::make_unique<hid_event_system_monitor>();
-        });
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        weak_core_service_daemon_state_manager_(weak_core_service_daemon_state_manager) {
+    dispatcher_client_constructor_guard_.initialize();
   }
 
   ~components_manager() override {
@@ -52,6 +46,7 @@ private:
   }
 
   void stop_receivers() {
+    receiver_connections_.reset();
     receiver_ = nullptr;
     current_console_user_id_ = std::nullopt;
   }
@@ -61,11 +56,12 @@ private:
 
     // receiver_
 
+    receiver_connections_.reset();
     receiver_ = nullptr;
     receiver_ = std::make_unique<receiver>(uid,
                                            weak_core_service_daemon_state_manager_);
 
-    receiver_->console_user_id_changed.connect([this](auto uid) {
+    receiver_connections_.add(receiver_->console_user_id_changed.connect([this](auto uid) {
       if (uid) {
         logger::get_logger()->info("current_console_user_id: {0}",
                                    *uid);
@@ -78,11 +74,11 @@ private:
       enqueue_to_dispatcher([this, uid] {
         start_receiver(uid);
       });
-    });
+    }));
 
-    receiver_->listener_recovery_required.connect([this](const auto& request) {
+    receiver_connections_.add(receiver_->listener_recovery_required.connect([this](const auto& request) {
       handle_listener_recovery_request(request);
-    });
+    }));
   }
 
   void handle_listener_recovery_request(const pqrs::osx::xpc::listener_recovery_request& request) {
@@ -130,7 +126,7 @@ private:
   std::weak_ptr<core_service_daemon_state_manager> weak_core_service_daemon_state_manager_;
   std::optional<uid_t> current_console_user_id_;
 
-  std::unique_ptr<hid_event_system_monitor> hid_event_system_monitor_;
   std::unique_ptr<receiver> receiver_;
+  pqrs::signal_slot::scoped_connections receiver_connections_;
 };
 } // namespace krbn::core_service::daemon

@@ -14,62 +14,22 @@ struct UIView: View {
         GroupBox(label: AppLocalizedText("settings.ui.menu_bar")) {
           VStack(alignment: .leading, spacing: 12.0) {
             Toggle(isOn: $settings.configuration.globalConfiguration.showInMenuBar) {
-              AppLocalizedText([
-                "settings.ui.show_in_menu_bar",
-                " ",
-                .init(
-                  "settings.general.defaults.value",
-                  arguments: [
-                    "value": localized(
-                      defaults.globalConfiguration.showInMenuBar
-                        ? "shared.value.on" : "shared.value.off")
-                  ]),
-              ])
+              AppLocalizedText("settings.ui.show_in_menu_bar")
             }
             .switchToggleStyle()
 
             Toggle(isOn: $settings.configuration.globalConfiguration.showProfileNameInMenuBar) {
-              AppLocalizedText([
-                "settings.ui.show_profile_name_in_menu_bar",
-                " ",
-                .init(
-                  "settings.general.defaults.value",
-                  arguments: [
-                    "value": localized(
-                      defaults.globalConfiguration.showProfileNameInMenuBar
-                        ? "shared.value.on" : "shared.value.off")
-                  ]),
-              ])
+              AppLocalizedText("settings.ui.show_profile_name_in_menu_bar")
             }
             .switchToggleStyle()
 
             Toggle(isOn: $settings.configuration.globalConfiguration.showAdditionalMenuItems) {
-              AppLocalizedText([
-                "settings.ui.show_additional_menu_items",
-                " ",
-                .init(
-                  "settings.general.defaults.value",
-                  arguments: [
-                    "value": localized(
-                      defaults.globalConfiguration.showAdditionalMenuItems
-                        ? "shared.value.on" : "shared.value.off")
-                  ]),
-              ])
+              AppLocalizedText("settings.ui.show_additional_menu_items")
             }
             .switchToggleStyle()
 
             Toggle(isOn: $settings.configuration.globalConfiguration.showQuitConfirmationMenu) {
-              AppLocalizedText([
-                "settings.ui.show_quit_confirmation_menu",
-                " ",
-                .init(
-                  "settings.general.defaults.value",
-                  arguments: [
-                    "value": localized(
-                      defaults.globalConfiguration.showQuitConfirmationMenu
-                        ? "shared.value.on" : "shared.value.off")
-                  ]),
-              ])
+              AppLocalizedText("settings.ui.show_quit_confirmation_menu")
             }
             .switchToggleStyle()
           }
@@ -80,17 +40,7 @@ struct UIView: View {
         GroupBox(label: AppLocalizedText("settings.ui.notification_window")) {
           VStack(alignment: .leading, spacing: 12.0) {
             Toggle(isOn: $settings.configuration.globalConfiguration.enableNotificationWindow) {
-              AppLocalizedText([
-                "settings.ui.enable_notification_window",
-                " ",
-                .init(
-                  "settings.general.defaults.value",
-                  arguments: [
-                    "value": localized(
-                      defaults.globalConfiguration.enableNotificationWindow
-                        ? "shared.value.on" : "shared.value.off")
-                  ]),
-              ])
+              AppLocalizedText("settings.ui.enable_notification_window")
             }
             .switchToggleStyle()
 
@@ -99,17 +49,7 @@ struct UIView: View {
                 isOn: $settings.configuration.selectedProfile.virtualHidKeyboard
                   .indicateStickyModifierKeysState
               ) {
-                AppLocalizedText([
-                  "settings.ui.indicate_sticky_modifier_keys_state",
-                  " ",
-                  .init(
-                    "settings.general.defaults.value",
-                    arguments: [
-                      "value": localized(
-                        defaults.selectedProfile.virtualHidKeyboard.indicateStickyModifierKeysState
-                          ? "shared.value.on" : "shared.value.off")
-                    ]),
-                ])
+                AppLocalizedText("settings.ui.indicate_sticky_modifier_keys_state")
               }
               .switchToggleStyle()
 
@@ -142,18 +82,7 @@ struct UIView: View {
                       isOn: $settings.configuration.globalConfiguration
                         .notificationWindowRespectScreenVisibleFrame
                     ) {
-                      AppLocalizedText([
-                        "settings.ui.notification_window_respect_screen_visible_frame",
-                        " ",
-                        .init(
-                          "settings.general.defaults.value",
-                          arguments: [
-                            "value": localized(
-                              defaults.globalConfiguration
-                                .notificationWindowRespectScreenVisibleFrame
-                                ? "shared.value.on" : "shared.value.off")
-                          ]),
-                      ])
+                      AppLocalizedText("settings.ui.notification_window_respect_screen_visible_frame")
                     }
                     .switchToggleStyle()
                   }
@@ -161,17 +90,7 @@ struct UIView: View {
                   Toggle(
                     isOn: $settings.configuration.globalConfiguration.notificationWindowShowIcon
                   ) {
-                    AppLocalizedText([
-                      "settings.ui.notification_window_show_icon",
-                      " ",
-                      .init(
-                        "settings.general.defaults.value",
-                        arguments: [
-                          "value": localized(
-                            defaults.globalConfiguration.notificationWindowShowIcon
-                              ? "shared.value.on" : "shared.value.off")
-                        ]),
-                    ])
+                    AppLocalizedText("settings.ui.notification_window_show_icon")
                   }
                   .switchToggleStyle()
 

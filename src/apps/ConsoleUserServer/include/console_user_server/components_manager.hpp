@@ -21,20 +21,23 @@
 #include <pqrs/osx/input_source_monitor.hpp>
 #include <pqrs/osx/session.hpp>
 #include <pqrs/osx/system_preferences_monitor.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
+#include <pqrs/signal_slot/scoped_connections.hpp>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 
 namespace krbn::console_user_server {
-class components_manager final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class components_manager final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   components_manager(const components_manager&) = delete;
 
   components_manager(std::shared_ptr<ui_bridge> ui_bridge,
                      std::weak_ptr<update_check_scheduler> weak_update_check_scheduler)
-      : session_monitor_(std::make_unique<pqrs::osx::session::monitor>(weak_dispatcher_)),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        session_monitor_(std::make_unique<pqrs::osx::session::monitor>(weak_dispatcher_)),
         configuration_monitor_(std::make_unique<configuration_monitor>(constants::get_user_core_configuration_file_path().string(),
                                                                        geteuid(),
                                                                        core_configuration::error_handling::loose)),
@@ -49,7 +52,7 @@ public:
         ui_bridge_(std::move(ui_bridge)) {
     dispatcher_client_constructor_guard_.initialize(
         [&] {
-          configuration_monitor_->core_configuration_updated.connect([this](auto&& weak_core_configuration) {
+          configuration_monitor_connections_.add(configuration_monitor_->core_configuration_updated.connect([this](auto&& weak_core_configuration) {
             if (auto core_configuration = weak_core_configuration.lock()) {
               core_configuration_ = core_configuration;
 
@@ -61,9 +64,9 @@ public:
 
               publish_ui_state(core_configuration.get());
             }
-          });
+          }));
 
-          configuration_monitor_->load_state_changed.connect([this](auto load_state) {
+          configuration_monitor_connections_.add(configuration_monitor_->load_state_changed.connect([this](auto load_state) {
             settings_window_guidance_manager_->async_update_console_user_server_karabiner_json_permission_error(
                 load_state == core_configuration::core_configuration::load_state::permission_error);
 
@@ -71,7 +74,7 @@ public:
               core_configuration_ = nullptr;
               publish_ui_state(nullptr);
             }
-          });
+          }));
 
           select_profile_connection_ = ui_bridge_->profile_selection_requested.connect([this](auto index) {
             if (core_configuration_) {
@@ -92,13 +95,15 @@ public:
           // session_monitor_
           //
 
-          session_monitor_->on_console_changed.connect([this](auto&& on_console) {
-            logger::get_logger()->debug("on_console_changed: on_console:{}", on_console);
+          session_monitor_connection_ = session_monitor_->connect({
+              .on_console_changed = [this](auto&& on_console) {
+                logger::get_logger()->debug("on_console_changed: on_console:{}", on_console);
 
-            on_console_ = on_console;
+                on_console_ = on_console;
 
-            stop_core_service_daemon_client();
-            start_core_service_daemon_client();
+                stop_core_service_daemon_client();
+                start_core_service_daemon_client();
+              },
           });
         },
         [this] {
@@ -124,11 +129,12 @@ public:
 
 private:
   void start_receiver() {
+    receiver_connection_.reset();
     receiver_ = std::make_unique<receiver>(settings_window_guidance_manager_,
                                            software_function_handler_,
                                            weak_update_check_scheduler_);
 
-    receiver_->listener_recovery_required.connect([this](const auto& request) {
+    receiver_connection_ = receiver_->listener_recovery_required.connect([this](const auto& request) {
       handle_listener_recovery_request(request);
     });
   }
@@ -166,14 +172,17 @@ private:
   void cleanup() {
     stop_core_service_daemon_client();
 
+    receiver_connection_.reset();
     receiver_ = nullptr;
     software_function_handler_ = nullptr;
     settings_window_guidance_manager_ = nullptr;
     settings_window_guidance_manager_dispatcher_ = nullptr;
     settings_window_guidance_manager_dispatcher_time_source_ = nullptr;
+    session_monitor_connection_.reset();
     session_monitor_ = nullptr;
-    select_profile_connection_.disconnect();
-    resolved_ui_language_connection_.disconnect();
+    select_profile_connection_.reset();
+    resolved_ui_language_connection_.reset();
+    configuration_monitor_connections_.reset();
     configuration_monitor_ = nullptr;
     core_configuration_ = nullptr;
   }
@@ -263,23 +272,23 @@ private:
 
     core_service_daemon_client_ = std::make_shared<core_service_daemon_client>();
 
-    core_service_daemon_client_->connected.connect([this] {
+    core_service_daemon_client_connections_.add(core_service_daemon_client_->connected.connect([this] {
       if (core_service_daemon_client_ &&
           on_console_.has_value()) {
         core_service_daemon_client_->async_console_user_id_changed(*on_console_);
       }
-    });
+    }));
 
-    core_service_daemon_client_->connect_failed.connect([this](auto&&) {
+    core_service_daemon_client_connections_.add(core_service_daemon_client_->connect_failed.connect([this](auto&&) {
       stop_child_components();
-    });
+    }));
 
-    core_service_daemon_client_->closed.connect([this] {
+    core_service_daemon_client_connections_.add(core_service_daemon_client_->closed.connect([this] {
       stop_child_components();
-    });
+    }));
 
-    core_service_daemon_client_->received.connect([this](auto&& operation_type,
-                                                         auto&& json) {
+    core_service_daemon_client_connections_.add(core_service_daemon_client_->received.connect([this](auto&& operation_type,
+                                                                                                     auto&& json) {
       if (operation_type == krbn::operation_type::core_service_daemon_server_bound) {
         if (on_console_ == std::optional<bool>(true) &&
             json.at("uid").template get<uid_t>() == getuid() &&
@@ -303,12 +312,13 @@ private:
         receiver_->handle_core_service_daemon_message(operation_type,
                                                       json);
       }
-    });
+    }));
 
     core_service_daemon_client_->async_start();
   }
 
   void stop_core_service_daemon_client() {
+    core_service_daemon_client_connections_.reset();
     core_service_daemon_client_ = nullptr;
     stop_child_components();
   }
@@ -318,10 +328,12 @@ private:
 
     system_preferences_monitor_ = std::make_unique<pqrs::osx::system_preferences_monitor>(weak_dispatcher_);
 
-    system_preferences_monitor_->system_preferences_changed.connect([this](auto&& properties_ptr) {
-      if (core_service_daemon_client_) {
-        core_service_daemon_client_->async_system_preferences_updated(properties_ptr);
-      }
+    system_preferences_monitor_connection_ = system_preferences_monitor_->connect({
+        .system_preferences_changed = [this](auto properties) {
+          if (core_service_daemon_client_) {
+            core_service_daemon_client_->async_system_preferences_updated(std::move(properties));
+          }
+        },
     });
 
     system_preferences_monitor_->async_start(std::chrono::milliseconds(3000));
@@ -331,18 +343,22 @@ private:
     input_source_monitor_ = std::make_unique<pqrs::osx::input_source_monitor>(
         pqrs::dispatcher::extra::get_shared_dispatcher());
 
-    input_source_monitor_->input_source_changed.connect([this](auto&& input_source_ptr) {
-      if (input_source_ptr && core_service_daemon_client_) {
-        auto properties = std::make_shared<pqrs::osx::input_source::properties>(*input_source_ptr);
-        core_service_daemon_client_->async_input_source_changed(properties);
-      }
+    input_source_monitor_connection_ = input_source_monitor_->connect({
+        .input_source_changed = [this](auto&& input_source_ptr) {
+          if (input_source_ptr && core_service_daemon_client_) {
+            auto properties = std::make_shared<pqrs::osx::input_source::properties>(*input_source_ptr);
+            core_service_daemon_client_->async_input_source_changed(properties);
+          }
+        },
     });
 
     input_source_monitor_->async_start();
   }
 
   void stop_child_components() {
+    system_preferences_monitor_connection_.reset();
     system_preferences_monitor_ = nullptr;
+    input_source_monitor_connection_.reset();
     input_source_monitor_ = nullptr;
   }
 
@@ -352,6 +368,7 @@ private:
 
   std::optional<bool> on_console_;
   std::unique_ptr<pqrs::osx::session::monitor> session_monitor_;
+  pqrs::signal_slot::scoped_connection session_monitor_connection_;
   std::unique_ptr<configuration_monitor> configuration_monitor_;
   std::shared_ptr<core_configuration::core_configuration> core_configuration_;
 
@@ -371,7 +388,9 @@ private:
   //
 
   std::unique_ptr<pqrs::osx::system_preferences_monitor> system_preferences_monitor_;
+  pqrs::signal_slot::scoped_connection system_preferences_monitor_connection_;
   std::unique_ptr<pqrs::osx::input_source_monitor> input_source_monitor_;
+  pqrs::signal_slot::scoped_connection input_source_monitor_connection_;
   std::unique_ptr<receiver> receiver_;
 
   //
@@ -380,7 +399,10 @@ private:
 
   std::shared_ptr<ui_bridge> ui_bridge_;
   // Declare connections last so they are disconnected before the other members are destroyed.
-  nod::scoped_connection select_profile_connection_;
-  nod::scoped_connection resolved_ui_language_connection_;
+  pqrs::signal_slot::scoped_connection select_profile_connection_;
+  pqrs::signal_slot::scoped_connection resolved_ui_language_connection_;
+  pqrs::signal_slot::scoped_connections configuration_monitor_connections_;
+  pqrs::signal_slot::scoped_connection receiver_connection_;
+  pqrs::signal_slot::scoped_connections core_service_daemon_client_connections_;
 };
 } // namespace krbn::console_user_server

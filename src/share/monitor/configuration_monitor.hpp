@@ -8,21 +8,22 @@
 #include "logger.hpp"
 #include <chrono>
 #include <filesystem>
-#include <nod/nod.hpp>
 #include <optional>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/osx/file_monitor.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
+#include <pqrs/signal_slot/signal.hpp>
 
 namespace krbn {
-class configuration_monitor final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class configuration_monitor final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   // Signals (invoked from the shared dispatcher thread)
 
-  nod::signal<void(std::weak_ptr<core_configuration::core_configuration>)> core_configuration_updated;
-  nod::signal<void(core_configuration::core_configuration::load_state)> load_state_changed;
-  nod::signal<void(const std::string&)> parse_error_message_changed;
+  pqrs::signal_slot::signal<void(std::weak_ptr<core_configuration::core_configuration>)> core_configuration_updated;
+  pqrs::signal_slot::signal<void(core_configuration::core_configuration::load_state)> load_state_changed;
+  pqrs::signal_slot::signal<void(const std::string&)> parse_error_message_changed;
 
   // Methods
 
@@ -30,7 +31,8 @@ public:
                         uid_t expected_user_core_configuration_file_owner,
                         core_configuration::error_handling error_handling,
                         const std::string& system_core_configuration_file_path = constants::get_system_core_configuration_file_path())
-      : user_core_configuration_file_path_(user_core_configuration_file_path),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        user_core_configuration_file_path_(user_core_configuration_file_path),
         expected_user_core_configuration_file_owner_(expected_user_core_configuration_file_owner),
         error_handling_(error_handling),
         system_core_configuration_file_path_(system_core_configuration_file_path) {
@@ -48,40 +50,48 @@ public:
                                                                         .max_file_size = core_configuration::core_configuration::max_configuration_file_size,
                                                                     });
 
-          file_monitor_->file_changed.connect([this](auto&& changed_file_path,
-                                                     auto&& changed_file_body) {
-            // A non-null body means that a readable file is available, so it can be processed immediately.
-            // Before the initial load state is known, a null body represents the initial missing or
-            // unreadable state rather than removal of a previously loaded file, so process that immediately too.
-            if (changed_file_body || !load_state_) {
-              file_removal_task_.cancel();
-              handle_file_changed(changed_file_path);
-            } else {
-              //
-              // Handle the case where a configuration file disappears after it has been loaded once.
-              //
+          file_monitor_connection_ = file_monitor_->connect({
+              // .watched_file_availability_changed is omitted because .file_changed
+              // drives reloads and applies the removal delay.
+              .file_changed = [this](auto&& changed_file_path,
+                                     auto&& changed_file_body) {
+                // A non-null body means that a readable file is available, so it can be processed immediately.
+                // Before the initial load state is known, a null body represents the initial missing or
+                // unreadable state rather than removal of a previously loaded file, so process that immediately too.
+                if (changed_file_body || !load_state_) {
+                  file_removal_task_.cancel();
+                  handle_file_changed(changed_file_path);
+                } else {
+                  //
+                  // Handle the case where a configuration file disappears after it has been loaded once.
+                  //
 
-              if (user_core_configuration_file_path_ &&
-                  changed_file_path == system_core_configuration_file_path_ &&
-                  path_may_exist(*user_core_configuration_file_path_)) {
-                // The system configuration is not active while the user configuration exists.
-                return;
-              }
+                  if (user_core_configuration_file_path_ &&
+                      changed_file_path == system_core_configuration_file_path_ &&
+                      path_may_exist(*user_core_configuration_file_path_)) {
+                    // The system configuration is not active while the user configuration exists.
+                    return;
+                  }
 
-              // Editors may replace a file by removing and recreating it. Wait briefly before treating
-              // the removal as final so clients do not observe a transient default configuration.
-              file_removal_task_.debounce_after(
-                  [this, changed_file_path] {
-                    handle_file_changed(changed_file_path);
-                  },
-                  file_removal_delay);
-            }
+                  // Editors may replace a file by removing and recreating it. Wait briefly before treating
+                  // the removal as final so clients do not observe a transient default configuration.
+                  file_removal_task_.debounce_after(
+                      [this, changed_file_path] {
+                        handle_file_changed(changed_file_path);
+                      },
+                      file_removal_delay);
+                }
+              },
+              .error_occurred = [](const auto& message) {
+                logger::get_logger()->warn("configuration file monitor: {0}", message);
+              },
           });
         });
   }
 
   ~configuration_monitor() override {
     detach_from_dispatcher([this] {
+      file_monitor_connection_.reset();
       file_monitor_ = nullptr;
     });
   }
@@ -199,5 +209,6 @@ private:
 
   // Construct after potentially throwing members; destruction requires detach.
   pqrs::dispatcher::extra::debounced_task file_removal_task_{*this};
+  pqrs::signal_slot::scoped_connection file_monitor_connection_;
 };
 } // namespace krbn

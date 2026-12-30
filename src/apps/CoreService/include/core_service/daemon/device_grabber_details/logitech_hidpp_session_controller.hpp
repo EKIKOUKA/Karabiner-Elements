@@ -7,11 +7,11 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <nod/nod.hpp>
 #include <pqrs/cf/run_loop_thread.hpp>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/osx/chrono.hpp>
 #include <pqrs/osx/iokit_return.hpp>
+#include <pqrs/signal_slot/signal.hpp>
 #include <unordered_map>
 
 namespace krbn::core_service::daemon::device_grabber_details {
@@ -19,11 +19,12 @@ namespace krbn::core_service::daemon::device_grabber_details {
 // Routes HID++ controls of a seized device by using logitech::hidpp::session.
 //
 // Thread responsibilities:
-// - The shared run loop thread handles the IOKit device lifecycle and writes HID++ requests.
-//   It also handles input from all devices, so read-only discovery queries use
+// - The dedicated HID++ run loop writes HID++ requests for all devices.
+//   Read-only discovery queries use
 //   IOHIDDeviceSetReportWithCallback and a short timeout instead of blocking the thread.
 //   Requests which change the reporting of controls (divert and restore) are written synchronously, so that a
-//   restore is written after a preceding divert and before a later IOHIDDeviceClose.
+//   restore is written after a preceding divert; the owner waits for queued
+//   restore writes before requesting a later IOHIDDeviceClose.
 //   Requests are written only while controls are activated and restored, never per button press.
 // - The shared dispatcher thread receives input reports from hid_device_events_monitor and updates the HID++
 //   protocol state. It never waits for a HID++ reply.
@@ -39,12 +40,12 @@ namespace krbn::core_service::daemon::device_grabber_details {
 // a HID++ error, a failed diversion, or a second timeout is not recovered, and the controls stay with the firmware
 // until the next activation.
 //
-class logitech_hidpp_session_controller final : public pqrs::dispatcher::extra::dispatcher_client,
+class logitech_hidpp_session_controller final : public pqrs::dispatcher::dispatcher_client,
                                                 public std::enable_shared_from_this<logitech_hidpp_session_controller> {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
-  nod::signal<void(const std::vector<uint16_t>&)> divertable_control_ids_changed;
+  pqrs::signal_slot::signal<void(const std::vector<uint16_t>&)> divertable_control_ids_changed;
 
   logitech_hidpp_session_controller(const logitech_hidpp_session_controller&) = delete;
 
@@ -53,7 +54,7 @@ public:
                                     IOHIDDeviceRef device,
                                     std::vector<uint16_t> control_ids,
                                     const std::string& log_prefix)
-      : dispatcher_client(),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
         run_loop_thread_(run_loop_thread),
         device_(device),
         log_prefix_(log_prefix),

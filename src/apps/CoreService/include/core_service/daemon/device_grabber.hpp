@@ -5,8 +5,8 @@
 #include "constants.hpp"
 #include "core_service/daemon/core_service_daemon_state_manager.hpp"
 #include "device_grabber_details/device_key_code_manipulator_manager.hpp"
-#include "device_grabber_details/event_tap_device_resolver.hpp"
 #include "device_grabber_details/entry.hpp"
+#include "device_grabber_details/event_tap_device_resolver.hpp"
 #include "device_grabber_details/fn_function_keys_manipulator_manager.hpp"
 #include "device_grabber_details/simple_modifications_manipulator_manager.hpp"
 #include "event_queue/input_press_tracker.hpp"
@@ -27,18 +27,23 @@
 #include "notification_message_manager.hpp"
 #include "process_lifecycle_manager.hpp"
 #include "types.hpp"
+#include "virtual_hid_device_manager.hpp"
 #include <array>
+#include <atomic>
+#include <cstdlib>
 #include <dlfcn.h>
 #include <fstream>
 #include <nlohmann/json.hpp>
-#include <nod/nod.hpp>
 #include <pqrs/dispatcher.hpp>
+#include <pqrs/dispatcher/extra/debounced_task.hpp>
 #include <pqrs/gsl.hpp>
-#include <pqrs/karabiner/driverkit/virtual_hid_device_driver.hpp>
 #include <pqrs/osx/accessibility/monitor.hpp>
 #include <pqrs/osx/hitoolbox/secure_event_input_monitor.hpp>
 #include <pqrs/osx/iokit_hid_manager.hpp>
 #include <pqrs/osx/system_preferences.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
+#include <pqrs/signal_slot/scoped_connections.hpp>
+#include <pqrs/signal_slot/signal.hpp>
 #include <pqrs/spdlog.hpp>
 #include <ranges>
 #include <string_view>
@@ -49,21 +54,26 @@
 #include <unordered_set>
 
 namespace krbn::core_service::daemon {
-class device_grabber final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class device_grabber final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+
+  struct physical_hid_stop_attempt final {
+    std::unordered_set<device_id> pending_device_ids;
+  };
 
 public:
   // Signals (invoked from the shared dispatcher thread)
 
-  nod::signal<void()> connected_devices_changed;
-  nod::signal<void(const std::string&)> notification_message_changed;
-  nod::signal<void(const pqrs::osx::accessibility::monitor::configuration&)> accessibility_monitoring_changed;
+  pqrs::signal_slot::signal<void()> connected_devices_changed;
+  pqrs::signal_slot::signal<void(const std::string&)> notification_message_changed;
+  pqrs::signal_slot::signal<void(const pqrs::osx::accessibility::monitor::configuration&)> accessibility_monitoring_changed;
 
   device_grabber(const device_grabber&) = delete;
 
   device_grabber(std::weak_ptr<console_user_server_peer> weak_console_user_server_peer,
                  std::weak_ptr<core_service_daemon_state_manager> weak_core_service_daemon_state_manager)
-      : weak_console_user_server_peer_(weak_console_user_server_peer),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        weak_console_user_server_peer_(weak_console_user_server_peer),
         weak_core_service_daemon_state_manager_(weak_core_service_daemon_state_manager),
         core_configuration_(std::make_shared<core_configuration::core_configuration>()),
         logger_unique_filter_(logger::get_logger()) {
@@ -71,19 +81,17 @@ public:
         [&] {
           notification_message_manager_ = std::make_shared<notification_message_manager>();
 
-          notification_message_manager_->notification_message_changed.connect(
-              [this](const auto& notification_message) {
-                notification_message_changed(notification_message);
-              });
+          device_grabber_connections_.add(notification_message_manager_->notification_message_changed.connect([this](const auto& notification_message) {
+            notification_message_changed(notification_message);
+          }));
 
           caps_lock_led_override_manager_ = std::make_shared<caps_lock_led_override_manager>();
 
-          caps_lock_led_override_manager_->override_changed.connect(
-              [this](auto&&) {
-                enqueue_to_dispatcher([this] {
-                  update_caps_lock_led();
-                });
-              });
+          device_grabber_connections_.add(caps_lock_led_override_manager_->override_changed.connect([this](auto&&) {
+            enqueue_to_dispatcher([this] {
+              update_caps_lock_led();
+            });
+          }));
 
           // Apply per-device key-code swaps through basic manipulators rather than
           // rewriting events when they are added to the queue. A basic manipulator
@@ -102,119 +110,54 @@ public:
           fn_function_keys_applied_event_queue_ = std::make_shared<event_queue::queue>();
           posted_event_queue_ = std::make_shared<event_queue::queue>();
 
-          //
-          // virtual_hid_device_service_client_
-          //
-
-          virtual_hid_device_service_client_ = std::make_shared<pqrs::karabiner::driverkit::virtual_hid_device_service::client>();
-
-          virtual_hid_device_service_client_->connected.connect([this, weak_core_service_daemon_state_manager] {
-            logger::get_logger()->debug("virtual_hid_device_service_client_ connected");
-
-            if (auto m = weak_core_service_daemon_state_manager.lock()) {
-              m->set_virtual_hid_device_service_client_connected(true);
-            }
-
-            update_virtual_hid_keyboard();
+          virtual_hid_devices_ = std::make_unique<virtual_hid_device_manager>(weak_core_service_daemon_state_manager);
+          device_grabber_connections_.add(virtual_hid_devices_->connected.connect([this] {
             update_virtual_hid_pointing();
-
             update_devices_disabled();
             async_grab_devices();
-          });
-
-          virtual_hid_device_service_client_->connect_failed.connect([this, weak_core_service_daemon_state_manager](auto&& error_code) {
-            logger::get_logger()->debug("virtual_hid_device_service_client_ connect_failed: {0}", error_code.message());
-
-            if (auto m = weak_core_service_daemon_state_manager.lock()) {
-              m->set_virtual_hid_device_service_client_connected(false);
+          }));
+          device_grabber_connections_.add(virtual_hid_devices_->state_changed.connect([this] {
+            const auto capture_keyboard = should_capture_event_tap_keyboard(cgeventtap_fallback_enabled_);
+            if (event_tap_monitor_ && event_tap_monitor_->captures_keyboard() != capture_keyboard) {
+              setup_event_tap_monitor(cgeventtap_fallback_enabled_);
             }
-            setup_event_tap_monitor(false);
-          });
-
-          virtual_hid_device_service_client_->closed.connect([this, weak_core_service_daemon_state_manager] {
-            logger::get_logger()->debug("virtual_hid_device_service_client_ closed");
-
-            if (auto m = weak_core_service_daemon_state_manager.lock()) {
-              m->set_virtual_hid_device_service_client_connected(false);
+            async_post_virtual_hid_devices_state_changed_event();
+            update_devices_disabled();
+            async_grab_devices();
+            finish_releasing_input_for_keyboard_recreation();
+          }));
+          device_grabber_connections_.add(virtual_hid_devices_->keyboard_unavailable.connect([this] {
+            if (post_event_to_virtual_devices_manipulator_) {
+              post_event_to_virtual_devices_manipulator_->clear_virtual_hid_keyboard_pressed_keys();
             }
-            setup_event_tap_monitor(false);
-
-            // Wait automatic reconnection.
-            //
-            // Note:
-            // The following callback will be signaled by virtual_hid_device_service::client.
-            // - `virtual_hid_keyboard_ready_response(false)`
-            // - `virtual_hid_pointing_ready_response(false)`
-          });
-
-          virtual_hid_device_service_client_->error_occurred.connect([](auto&& error_code) {
-            logger::get_logger()->debug("virtual_hid_device_service_client_ error_occurred: {0}", error_code.message());
-          });
-
-          virtual_hid_device_service_client_->driver_activated.connect([weak_core_service_daemon_state_manager](auto&& driver_activated) {
-            if (auto m = weak_core_service_daemon_state_manager.lock()) {
-              m->set_driver_activated(driver_activated);
+          }));
+          device_grabber_connections_.add(virtual_hid_devices_->keyboard_type_changed.connect([this] {
+            if (event_tap_monitor_) {
+              event_tap_monitor_->set_virtual_hid_keyboard_is_iso(virtual_hid_devices_->keyboard_is_iso());
             }
-          });
-
-          virtual_hid_device_service_client_->driver_connected.connect([weak_core_service_daemon_state_manager](auto&& driver_connected) {
-            if (auto m = weak_core_service_daemon_state_manager.lock()) {
-              m->set_driver_connected(driver_connected);
+          }));
+          device_grabber_connections_.add(virtual_hid_devices_->keyboard_recreation_requested.connect([this] {
+            wait_for_native_keyboard_release_ = false;
+            keyboard_input_release_check_.debounce_after([this] {
+              release_input_for_keyboard_recreation();
+            },
+                                                         std::chrono::milliseconds(0));
+          }));
+          device_grabber_connections_.add(virtual_hid_devices_->keyboard_recreation_started.connect([this] {
+            post_event_to_virtual_devices_manipulator_->set_virtual_hid_keyboard_reports_enabled(false);
+          }));
+          device_grabber_connections_.add(virtual_hid_devices_->keyboard_recreation_finished.connect([this] {
+            post_event_to_virtual_devices_manipulator_->set_virtual_hid_keyboard_reports_enabled(true);
+            physical_hid_stop_attempt_.reset();
+            keyboard_input_release_check_.cancel();
+            if (remapping_paused_for_keyboard_recreation_) {
+              wait_for_native_keyboard_release_ = true;
+              resume_remapping_after_keyboard_recreation();
             }
-          });
-
-          virtual_hid_device_service_client_->driver_version_mismatched.connect([weak_core_service_daemon_state_manager](auto&& driver_version_mismatched) {
-            if (auto m = weak_core_service_daemon_state_manager.lock()) {
-              m->set_driver_version_mismatched(driver_version_mismatched);
-            }
-          });
-
-          virtual_hid_device_service_client_->virtual_hid_keyboard_ready.connect([this, weak_core_service_daemon_state_manager](auto&& ready) {
-            if (virtual_hid_devices_state_.get_virtual_hid_keyboard_ready() != ready) {
-              logger::get_logger()->info("virtual_hid_device_service_client_ virtual_hid_keyboard_ready_response: {0}", ready);
-
-              virtual_hid_devices_state_.set_virtual_hid_keyboard_ready(ready);
-              setup_event_tap_monitor(ready && cgeventtap_fallback_enabled_,
-                                      cgeventtap_fallback_preserve_display_brightness_);
-              async_post_virtual_hid_devices_state_changed_event();
-
-              if (auto m = weak_core_service_daemon_state_manager.lock()) {
-                m->set_virtual_hid_keyboard_ready(ready);
-              }
-
-              // The virtual_hid_keyboard might have been terminated or become unavailable.
-              // We try to reinitialize the device.
-              if (!ready) {
-                if (post_event_to_virtual_devices_manipulator_) {
-                  post_event_to_virtual_devices_manipulator_->clear_virtual_hid_keyboard_pressed_keys();
-                }
-                virtual_hid_device_service_client_->async_virtual_hid_keyboard_terminate();
-                update_virtual_hid_keyboard();
-              }
-
-              update_devices_disabled();
-              async_grab_devices();
-            }
-          });
-
-          virtual_hid_device_service_client_->virtual_hid_pointing_ready.connect([this](auto&& ready) {
-            if (virtual_hid_devices_state_.get_virtual_hid_pointing_ready() != ready) {
-              logger::get_logger()->info("virtual_hid_device_service_client_ virtual_hid_pointing_ready_response: {0}", ready);
-
-              virtual_hid_devices_state_.set_virtual_hid_pointing_ready(ready);
-              async_post_virtual_hid_devices_state_changed_event();
-
-              // The virtual_hid_pointing might have been terminated or become unavailable.
-              // We try to reinitialize the device.
-              if (!ready) {
-                virtual_hid_device_service_client_->async_virtual_hid_pointing_terminate();
-                update_virtual_hid_pointing();
-              }
-
-              update_devices_disabled();
-              async_grab_devices();
-            }
-          });
+          }));
+          device_grabber_connections_.add(virtual_hid_devices_->pointing_ready_changed.connect([this](bool ready) {
+            post_event_to_virtual_devices_manipulator_->set_virtual_hid_pointing_reports_enabled(ready);
+          }));
 
           post_event_to_virtual_devices_manipulator_ =
               std::make_shared<manipulator::manipulators::post_event_to_virtual_devices::post_event_to_virtual_devices>(
@@ -222,6 +165,7 @@ public:
                   notification_message_manager_,
                   caps_lock_led_override_manager_);
           post_event_to_virtual_devices_manipulator_->set_cgeventtap_fallback_enabled(cgeventtap_fallback_enabled_);
+          post_event_to_virtual_devices_manipulator_->set_virtual_hid_pointing_reports_enabled(false);
           post_event_to_virtual_devices_manipulator_->set_sleep_shortcut_delay(
               std::chrono::milliseconds(core_configuration_->get_global_configuration().get_delay_milliseconds_before_sleep_shortcut()));
           post_event_to_virtual_devices_manipulator_manager_->push_back_manipulator(std::shared_ptr<manipulator::manipulators::base>(post_event_to_virtual_devices_manipulator_));
@@ -240,177 +184,11 @@ public:
           manipulator_managers_connector_.emplace_back_connection(post_event_to_virtual_devices_manipulator_manager_,
                                                                   posted_event_queue_);
 
-          nod::scoped_connection input_event_arrived_connection =
+          pqrs::signal_slot::scoped_connection input_event_arrived_connection =
               krbn_notification_center::get_instance().input_event_arrived.connect([this] {
                 manipulate(pqrs::osx::chrono::mach_absolute_time_point());
               });
           external_signal_connections_.push_back(std::move(input_event_arrived_connection));
-
-          // hid_manager_
-
-          std::vector<pqrs::cf::cf_ptr<CFDictionaryRef>> matching_dictionaries{
-              pqrs::osx::iokit_hid_manager::make_matching_dictionary(
-                  pqrs::hid::usage_page::generic_desktop,
-                  pqrs::hid::usage::generic_desktop::keyboard),
-
-              pqrs::osx::iokit_hid_manager::make_matching_dictionary(
-                  pqrs::hid::usage_page::generic_desktop,
-                  pqrs::hid::usage::generic_desktop::mouse),
-
-              pqrs::osx::iokit_hid_manager::make_matching_dictionary(
-                  pqrs::hid::usage_page::generic_desktop,
-                  pqrs::hid::usage::generic_desktop::pointer),
-
-              pqrs::osx::iokit_hid_manager::make_matching_dictionary(
-                  pqrs::hid::usage_page::generic_desktop,
-                  pqrs::hid::usage::generic_desktop::joystick),
-
-              pqrs::osx::iokit_hid_manager::make_matching_dictionary(
-                  pqrs::hid::usage_page::generic_desktop,
-                  pqrs::hid::usage::generic_desktop::game_pad),
-
-              // Headset
-              pqrs::osx::iokit_hid_manager::make_matching_dictionary(
-                  pqrs::hid::usage_page::consumer,
-                  pqrs::hid::usage::consumer::consumer_control),
-
-              // Special devices (e.g., VEC USB Footpedal INFINITY USB-3)
-              pqrs::osx::iokit_hid_manager::make_matching_dictionary(
-                  pqrs::hid::usage_page::consumer,
-                  pqrs::hid::usage::consumer::programmable_buttons),
-          };
-
-          hid_manager_ = std::make_unique<pqrs::osx::iokit_hid_manager>(weak_dispatcher_,
-                                                                        pqrs::cf::run_loop_thread::extra::get_shared_run_loop_thread(),
-                                                                        matching_dictionaries,
-                                                                        std::chrono::milliseconds(1000));
-
-          hid_manager_->device_matched.connect([this](auto&& registry_entry_id, auto&& device_ptr) {
-            if (device_ptr) {
-              auto device_id = make_device_id(registry_entry_id);
-
-              //
-              // entries_
-              //
-
-              pqrs::not_null_shared_ptr_t<device_grabber_details::entry> entry =
-                  std::make_shared<device_grabber_details::entry>(device_id,
-                                                                  *device_ptr,
-                                                                  core_configuration_);
-              entries_.insert_or_assign(device_id,
-                                        entry);
-
-              connected_devices_changed();
-
-              entry->set_temporarily_ignore(
-                  temporarily_ignored_device_ids_.contains(device_id));
-
-              refresh_cgeventtap_configuration();
-
-              entry->hid_values_arrived.connect([this](auto&& entry,
-                                                       auto&& event_queue_entries) {
-                hid_values_arrived(entry,
-                                   event_queue_entries);
-              });
-
-              // Notify observers when properties or capabilities change after
-              // the device's initial connected_devices notification.
-              entry->connected_device_changed.connect([this] {
-                connected_devices_changed();
-              });
-
-              entry->get_hid_device_events_monitor()->started.connect([this, device_id] {
-                if (auto it = entries_.find(device_id);
-                    it != entries_.end()) {
-                  logger::get_logger()->info("{0} hid device events monitor is started ({1}).",
-                                             it->second->get_device_name(),
-                                             it->second->seized() ? "grabbed" : "observed");
-                  logger_unique_filter_.reset();
-
-                  post_device_grabbed_event(it->second->get_device_properties());
-
-                  update_caps_lock_led();
-
-                  update_virtual_hid_pointing();
-                }
-              });
-
-              entry->get_hid_device_events_monitor()->stopped.connect([this, device_id] {
-                if (auto it = entries_.find(device_id);
-                    it != entries_.end()) {
-                  logger::get_logger()->info("{0} hid device events monitor is stopped.",
-                                             it->second->get_device_name());
-                  logger_unique_filter_.reset();
-
-                  input_press_tracker_.erase_device(device_id);
-                  post_device_ungrabbed_event(device_id);
-
-                  update_virtual_hid_pointing();
-                }
-              });
-
-              entry->get_hid_device_events_monitor()->error_occurred.connect([](auto&& message, auto&& kr) {
-                if (kr.not_permitted()) {
-                  logger::get_logger()->warn("hid_device_events_monitor not_permitted error");
-                  process_lifecycle_manager::async_request_termination();
-                }
-              });
-
-              // ----------------------------------------
-
-              update_virtual_hid_pointing();
-
-              // ----------------------------------------
-
-              update_devices_disabled();
-              async_grab_devices();
-            }
-          });
-
-          hid_manager_->device_terminated.connect([this](auto&& registry_entry_id) {
-            auto device_id = make_device_id(registry_entry_id);
-
-            // entries_
-
-            {
-              if (auto it = entries_.find(device_id);
-                  it != entries_.end()) {
-                logger::get_logger()->info("{0} is terminated.",
-                                           it->second->get_device_name());
-                logger_unique_filter_.reset();
-
-                it->second->handle_device_terminated();
-                entries_.erase(it);
-                connected_devices_changed();
-                refresh_cgeventtap_configuration();
-              }
-            }
-
-            //
-            // Unregister device
-            //
-
-            input_press_tracker_.erase_device(device_id);
-            hat_switch_converter::get_global_hat_switch_converter()->erase_device(device_id);
-            if (event_tap_keyboard_device_id_ == device_id) {
-              event_tap_keyboard_device_id_.reset();
-            }
-
-            // ----------------------------------------
-
-            post_device_ungrabbed_event(device_id);
-
-            update_virtual_hid_pointing();
-
-            // ----------------------------------------
-            update_devices_disabled();
-            async_grab_devices();
-          });
-
-          hid_manager_->error_occurred.connect([this](auto&& message, auto&& kern_return) {
-            logger::get_logger()->error("{0}: {1}", message, kern_return.to_string());
-            logger_unique_filter_.reset();
-          });
 
           //
           // secure_event_input_monitor_
@@ -418,22 +196,16 @@ public:
 
           secure_event_input_monitor_ = std::make_unique<pqrs::osx::hitoolbox::secure_event_input_monitor>(weak_dispatcher_,
                                                                                                            std::chrono::milliseconds(50));
-          secure_event_input_monitor_->secure_event_input_enabled_changed.connect([this](auto&& enabled) {
-            // For devices opened via IOHIDDeviceOpen, we can still receive events even when secure event input is enabled
-            // (for example, when sudo or System Settings is prompting for a password).
-            //
-            // With CGEventTap, however, we cannot receive events while secure event input is active.
-            // As a result, for keys that were pressed before entering secure event input, we cannot receive key_up,
-            // and key repeat can continue unexpectedly.
-            //
-            // Let the pipeline end the affected CGEventTap presses and release their virtual HID output.
+          secure_event_input_monitor_connection_ = secure_event_input_monitor_->connect({
+              .secure_event_input_enabled_changed = [this](bool enabled) {
+                if (!enabled || !event_tap_monitor_ || !event_tap_monitor_->captures_keyboard()) {
+                  return;
+                }
 
-            if (!enabled || !cgeventtap_fallback_enabled_) {
-              return;
-            }
-
-            logger::get_logger()->info("secure event input is enabled: release pressed CGEventTap keys");
-            interrupt_cgeventtap_fallback_input();
+                // Secure Event Input can hide the key-up for a captured press.
+                // Release pipeline presses after clearing the matching tap state.
+                event_tap_monitor_->async_reset_keyboard_capture();
+              },
           });
         },
         [this] {
@@ -443,10 +215,6 @@ public:
 
   ~device_grabber() override {
     detach_from_dispatcher([this] {
-      // Invalidate callbacks from an event_tap_monitor that is still stopping.
-      event_tap_monitor_lifetime_ = nullptr;
-      pending_event_tap_monitor_configuration_ = std::nullopt;
-
       stop();
 
       cleanup();
@@ -463,24 +231,25 @@ public:
       // So, we create event_tap_monitor here.
       setup_event_tap_monitor(false);
 
+      configuration_monitor_connections_.reset();
       configuration_monitor_ = std::make_unique<configuration_monitor>(user_core_configuration_file_path,
                                                                        expected_user_core_configuration_file_owner.value_or(uid_t(0)),
                                                                        krbn::core_configuration::error_handling::loose);
 
-      configuration_monitor_->parse_error_message_changed.connect([this](auto&& parse_error_message) {
+      configuration_monitor_connections_.add(configuration_monitor_->parse_error_message_changed.connect([this](auto&& parse_error_message) {
         if (auto m = weak_core_service_daemon_state_manager_.lock()) {
           m->set_karabiner_json_parse_error_message(parse_error_message);
         }
-      });
+      }));
 
-      configuration_monitor_->load_state_changed.connect([this](auto load_state) {
+      configuration_monitor_connections_.add(configuration_monitor_->load_state_changed.connect([this](auto load_state) {
         if (auto m = weak_core_service_daemon_state_manager_.lock()) {
           m->set_karabiner_json_permission_error(
               load_state == core_configuration::core_configuration::load_state::permission_error);
         }
-      });
+      }));
 
-      configuration_monitor_->core_configuration_updated.connect([this](auto&& weak_core_configuration) {
+      configuration_monitor_connections_.add(configuration_monitor_->core_configuration_updated.connect([this](auto&& weak_core_configuration) {
         if (auto core_configuration = weak_core_configuration.lock()) {
           core_configuration_ = core_configuration;
 
@@ -535,10 +304,11 @@ public:
                 std::chrono::milliseconds(core_configuration_->get_global_configuration().get_delay_milliseconds_before_sleep_shortcut()));
           }
 
+          auto device_matched_delay = profile.get_parameters()->get_delay_milliseconds_before_open_device();
           if (hid_manager_) {
-            hid_manager_->async_set_device_matched_delay(
-                profile.get_parameters()->get_delay_milliseconds_before_open_device());
-            hid_manager_->async_start();
+            hid_manager_->async_set_device_matched_delay(device_matched_delay);
+          } else {
+            start_hid_manager(device_matched_delay);
           }
 
           device_key_code_manipulator_manager_->update(profile);
@@ -551,18 +321,20 @@ public:
             caps_lock_led_override_manager_->async_clear_override();
           }
 
-          update_virtual_hid_keyboard();
+          const auto& keyboard = *profile.get_virtual_hid_keyboard();
+          virtual_hid_devices_->configure_keyboard(keyboard.get_iokit_keyboard_type(),
+                                                   keyboard.get_disable_caps_lock_delay());
           update_virtual_hid_pointing();
 
           update_devices_disabled();
           async_grab_devices();
           async_post_system_preferences_properties_changed_event();
         }
-      });
+      }));
 
       configuration_monitor_->async_start();
 
-      virtual_hid_device_service_client_->async_start();
+      virtual_hid_devices_->async_start();
 
       secure_event_input_monitor_->async_start();
     });
@@ -671,7 +443,7 @@ public:
 
   void async_post_virtual_hid_devices_state_changed_event() {
     enqueue_to_dispatcher([this] {
-      auto event = event_queue::event::make_virtual_hid_devices_state_changed_event(virtual_hid_devices_state_);
+      auto event = event_queue::event::make_virtual_hid_devices_state_changed_event(virtual_hid_devices_->get_state());
       event_queue::entry entry({
           .device_id = device_id(0),
           .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
@@ -711,10 +483,205 @@ public:
   }
 
 private:
+  void start_hid_manager(pqrs::dispatcher::duration device_matched_delay) {
+    std::vector<pqrs::cf::cf_ptr<CFDictionaryRef>> matching_dictionaries{
+        pqrs::osx::iokit_hid_manager::make_matching_dictionary(
+            pqrs::hid::usage_page::generic_desktop,
+            pqrs::hid::usage::generic_desktop::keyboard),
+
+        pqrs::osx::iokit_hid_manager::make_matching_dictionary(
+            pqrs::hid::usage_page::generic_desktop,
+            pqrs::hid::usage::generic_desktop::mouse),
+
+        pqrs::osx::iokit_hid_manager::make_matching_dictionary(
+            pqrs::hid::usage_page::generic_desktop,
+            pqrs::hid::usage::generic_desktop::pointer),
+
+        pqrs::osx::iokit_hid_manager::make_matching_dictionary(
+            pqrs::hid::usage_page::generic_desktop,
+            pqrs::hid::usage::generic_desktop::joystick),
+
+        pqrs::osx::iokit_hid_manager::make_matching_dictionary(
+            pqrs::hid::usage_page::generic_desktop,
+            pqrs::hid::usage::generic_desktop::game_pad),
+
+        // Headset
+        pqrs::osx::iokit_hid_manager::make_matching_dictionary(
+            pqrs::hid::usage_page::consumer,
+            pqrs::hid::usage::consumer::consumer_control),
+
+        // Special devices (e.g., VEC USB Footpedal INFINITY USB-3)
+        pqrs::osx::iokit_hid_manager::make_matching_dictionary(
+            pqrs::hid::usage_page::consumer,
+            pqrs::hid::usage::consumer::programmable_buttons),
+    };
+
+    auto on_device_matched = [this](auto&& registry_entry_id, auto&& device_ptr) {
+      if (device_ptr) {
+        auto device_id = make_device_id(registry_entry_id);
+
+        //
+        // entries_
+        //
+
+        pqrs::not_null_shared_ptr_t<device_grabber_details::entry> entry =
+            std::make_shared<device_grabber_details::entry>(device_id,
+                                                            *device_ptr,
+                                                            core_configuration_);
+        entry_connections_.erase(device_id);
+        entries_.insert_or_assign(device_id,
+                                  entry);
+
+        connected_devices_changed();
+
+        entry->set_temporarily_ignore(
+            temporarily_ignored_device_ids_.contains(device_id));
+        refresh_cgeventtap_configuration();
+
+        auto& entry_connections = entry_connections_.try_emplace(device_id).first->second;
+        entry_connections.add(entry->hid_values_arrived.connect([this](auto&& entry,
+                                                                       auto&& event_queue_entries,
+                                                                       bool seized) {
+          hid_values_arrived(entry,
+                             event_queue_entries,
+                             seized);
+        }));
+
+        // Notify observers when properties or capabilities change after
+        // the device's initial connected_devices notification.
+        entry_connections.add(entry->connected_device_changed.connect([this] {
+          connected_devices_changed();
+        }));
+
+        entry_connections.add(entry->get_hid_device_events_monitor()->started.connect([this, device_id](bool seized) {
+          if (auto it = entries_.find(device_id);
+              it != entries_.end()) {
+            if (!remapping_paused_for_keyboard_recreation_ && seized) {
+              it->second->set_wait_for_native_input_before_seize(false);
+            }
+            logger::get_logger()->info("{0} hid device events monitor is started ({1}).",
+                                       it->second->get_device_name(),
+                                       seized ? "grabbed" : "observed");
+            logger_unique_filter_.reset();
+
+            post_device_grabbed_event(it->second->get_device_properties());
+
+            update_caps_lock_led();
+
+            update_virtual_hid_pointing();
+          }
+        }));
+
+        entry_connections.add(entry->get_hid_device_events_monitor()->stopped.connect([this, device_id] {
+          if (auto it = entries_.find(device_id);
+              it != entries_.end()) {
+            logger::get_logger()->info("{0} hid device events monitor is stopped.",
+                                       it->second->get_device_name());
+            logger_unique_filter_.reset();
+
+            input_press_tracker_.erase_device(device_id);
+            post_device_ungrabbed_event(device_id);
+
+            update_virtual_hid_pointing();
+          }
+        }));
+
+        entry_connections.add(entry->get_hid_device_events_monitor()->error_occurred.connect([](auto&& message, auto&& kr) {
+          if (kr.not_permitted()) {
+            logger::get_logger()->warn("hid_device_events_monitor not_permitted error");
+            process_lifecycle_manager::async_request_termination();
+          }
+        }));
+
+        // ----------------------------------------
+
+        update_virtual_hid_pointing();
+
+        // ----------------------------------------
+
+        update_devices_disabled();
+        async_grab_devices();
+      }
+    };
+
+    auto on_device_terminated = [this](auto&& registry_entry_id) {
+      auto device_id = make_device_id(registry_entry_id);
+
+      // Disposing the entry can suppress an in-flight stop completion.
+      // A removed device no longer needs to be stopped.
+      if (physical_hid_stop_attempt_) {
+        physical_hid_stop_attempt_->pending_device_ids.erase(device_id);
+      }
+
+      // entries_
+
+      {
+        if (auto it = entries_.find(device_id);
+            it != entries_.end()) {
+          logger::get_logger()->info("{0} is terminated.",
+                                     it->second->get_device_name());
+          logger_unique_filter_.reset();
+
+          it->second->handle_device_terminated();
+          entry_connections_.erase(device_id);
+          entries_.erase(it);
+          connected_devices_changed();
+        }
+      }
+
+      //
+      // Unregister device
+      //
+
+      input_press_tracker_.erase_device(device_id);
+      hat_switch_converter::get_global_hat_switch_converter()->erase_device(device_id);
+      if (event_tap_keyboard_device_id_ == device_id) {
+        event_tap_keyboard_device_id_.reset();
+      }
+      refresh_cgeventtap_configuration();
+
+      // ----------------------------------------
+
+      post_device_ungrabbed_event(device_id);
+
+      update_virtual_hid_pointing();
+
+      // ----------------------------------------
+      update_devices_disabled();
+      async_grab_devices();
+      finish_releasing_input_for_keyboard_recreation();
+    };
+
+    auto on_error_occurred = [this](auto&& message, auto&& kern_return) {
+      logger::get_logger()->error("{0}: {1}", message, kern_return.to_string());
+      logger_unique_filter_.reset();
+    };
+
+    hid_manager_ = pqrs::osx::iokit_hid_manager::make(
+        weak_dispatcher_,
+        matching_dictionaries,
+        {
+            .device_matched = std::move(on_device_matched),
+            .device_terminated = std::move(on_device_terminated),
+            .error_occurred = std::move(on_error_occurred),
+        },
+        device_matched_delay);
+    if (!hid_manager_) {
+      logger::get_logger()->error("Failed to create IOKit HID manager");
+    }
+  }
+
   void cleanup() {
     hid_manager_ = nullptr;
 
     external_signal_connections_.clear();
+    entry_connections_.clear();
+    configuration_monitor_connections_.reset();
+    device_grabber_connections_.reset();
+
+    // Disposing each entry closes its HID monitor synchronously. Release them
+    // while the virtual HID client and pipeline state are still available.
+    entries_.clear();
 
     post_event_to_virtual_devices_manipulator_ = nullptr;
 
@@ -723,7 +690,8 @@ private:
     complex_modifications_manipulator_manager_ = nullptr;
     fn_function_keys_manipulator_manager_ = nullptr;
     post_event_to_virtual_devices_manipulator_manager_ = nullptr;
-    virtual_hid_device_service_client_ = nullptr;
+    virtual_hid_devices_.reset();
+    secure_event_input_monitor_connection_.reset();
     secure_event_input_monitor_ = nullptr;
 
     notification_message_manager_ = nullptr;
@@ -731,21 +699,13 @@ private:
   }
 
   void stop() {
+    configuration_monitor_connections_.reset();
     configuration_monitor_ = nullptr;
 
-    enqueue_to_dispatcher([this] {
-      for (auto&& entry : entries_ | std::views::values) {
-        entry->get_hid_device_events_monitor()->async_stop();
-      }
-
-      logger::get_logger()->info("Connected devices are ungrabbed");
-    });
-
-    async_stop_event_tap_monitor();
-
-    virtual_hid_device_service_client_->async_stop();
-
-    secure_event_input_monitor_->async_stop();
+    // This grabber is already detached. Pending tap events cannot enter its
+    // pipeline during shutdown, so disconnect before the tap drains them.
+    event_tap_connections_.reset();
+    stop_event_tap_monitor();
   }
 
   // This method is executed in the shared dispatcher thread.
@@ -754,7 +714,7 @@ private:
                                                core_configuration_);
 
     posted_event_queue_->clear_events();
-    post_event_to_virtual_devices_manipulator_->async_post_events(virtual_hid_device_service_client_);
+    post_event_to_virtual_devices_manipulator_->async_post_events(virtual_hid_devices_->get_client());
 
     if (auto min = manipulator_managers_connector_.min_input_event_time_stamp()) {
       auto when = when_now();
@@ -772,7 +732,8 @@ private:
 
   // This method is executed in the shared dispatcher thread.
   void hid_values_arrived(device_grabber_details::entry& entry,
-                          event_queue::not_null_entries_ptr_t event_queue_entries) {
+                          event_queue::not_null_entries_ptr_t event_queue_entries,
+                          bool seized) {
     if (entry.get_device_properties()->get_device_identifiers().get_is_virtual_device()) {
       // Handle caps_lock_state_changed event only if the hid is Karabiner-DriverKit-VirtualHIDDevice.
       for (const auto& e : *event_queue_entries) {
@@ -789,11 +750,13 @@ private:
 
       bool notify = false;
 
+      const auto release_only = entry.get_disabled();
       for (const auto& e : *event_queue_entries) {
-        if (!entry.get_disabled() && entry.seized()) {
+        if (seized) {
           const auto press = track_input_press(e->get_device_id(),
                                                e->get_event(),
-                                               e->get_event_type());
+                                               e->get_event_type(),
+                                               release_only);
           if (!press) {
             continue;
           }
@@ -805,6 +768,7 @@ private:
               .event_type = e->get_event_type(),
               .event_integer_value = e->get_event_integer_value(),
               .state = e->get_state(),
+              .interrupted = release_only,
               .press_tracking = *press,
           });
 
@@ -920,7 +884,13 @@ private:
   }
 
   // This method is executed in the shared dispatcher thread.
-  void grab_device(device_grabber_details::entry& entry) const {
+  void grab_device(device_grabber_details::entry& entry,
+                   hid_device_events_monitor::completion_handler stop_completion = {}) const {
+    if (remapping_paused_for_keyboard_recreation_ &&
+        !entry.get_device_properties()->get_device_identifiers().get_is_virtual_device()) {
+      entry.set_wait_for_native_input_before_seize(true);
+    }
+
     auto state = make_grabbable_state(entry);
     switch (state) {
       case grabbable_state::state::grabbable:
@@ -930,7 +900,18 @@ private:
       case grabbable_state::state::ungrabbable:
       case grabbable_state::state::none:
       case grabbable_state::state::end_:
-        entry.async_stop_hid_device_events_monitor();
+        // Keep a device seized for its pending releases only while we can
+        // still deliver its input to the virtual devices.
+        const auto completion_required = static_cast<bool>(stop_completion);
+        const auto submission = entry.async_stop_hid_device_events_monitor(
+            remapping_paused_for_keyboard_recreation_ &&
+                virtual_hid_devices_->get_state().get_virtual_hid_keyboard_ready() &&
+                (!needs_prepare_virtual_hid_pointing_device() ||
+                 virtual_hid_devices_->get_state().get_virtual_hid_pointing_ready()),
+            std::move(stop_completion));
+        if (completion_required && submission != hid_device_events_monitor::submission_status::accepted) {
+          std::abort();
+        }
         break;
     }
   }
@@ -945,6 +926,11 @@ private:
 
   // This method is executed in the shared dispatcher thread.
   grabbable_state::state make_grabbable_state(const device_grabber_details::entry& entry) const {
+    if (remapping_paused_for_keyboard_recreation_ &&
+        !entry.get_device_properties()->get_device_identifiers().get_is_virtual_device()) {
+      return grabbable_state::state::ungrabbable;
+    }
+
     //
     // The device is always grabbable if it is observed device.
     // Because Karabiner-Core-Service never takes exclusive control of a device,
@@ -967,17 +953,17 @@ private:
     }
 
     //
-    // Ungrabbable while virtual_hid_device_service_client_ is not ready.
+    // Ungrabbable while the virtual HID devices are not ready.
     //
 
-    if (!virtual_hid_devices_state_.get_virtual_hid_keyboard_ready()) {
+    if (!virtual_hid_devices_->get_state().get_virtual_hid_keyboard_ready()) {
       std::string message = "virtual_hid_keyboard is not ready. Please wait for a while.";
       logger_unique_filter_.debug(message);
       return grabbable_state::state::ungrabbable;
     }
 
     if (needs_prepare_virtual_hid_pointing_device()) {
-      if (!virtual_hid_devices_state_.get_virtual_hid_pointing_ready()) {
+      if (!virtual_hid_devices_->get_state().get_virtual_hid_pointing_ready()) {
         std::string message = "virtual_hid_pointing is not ready. Please wait for a while.";
         logger_unique_filter_.debug(message);
         return grabbable_state::state::ungrabbable;
@@ -1039,42 +1025,132 @@ private:
     return false;
   }
 
-  void update_virtual_hid_keyboard() {
-    pqrs::karabiner::driverkit::virtual_hid_device_service::virtual_hid_keyboard_parameters parameters;
-
-    auto t = core_configuration_->get_selected_profile().get_virtual_hid_keyboard()->get_iokit_keyboard_type();
-    if (event_tap_monitor_) {
-      event_tap_monitor_->set_virtual_hid_keyboard_is_iso(t == pqrs::osx::iokit_keyboard_type::iso);
-    }
-
-    if (t == pqrs::osx::iokit_keyboard_type::ansi) {
-      // Apple Aluminum USB Keyboard (A1243) (ANSI)
-      parameters.set_vendor_id(pqrs::hid::vendor_id::value_t(0x05ac));
-      parameters.set_product_id(pqrs::hid::product_id::value_t(0x024f));
-    } else if (t == pqrs::osx::iokit_keyboard_type::iso) {
-      // Apple Aluminum USB Keyboard (A1243) (ISO)
-      // AppleHIDKeyboard assigns alt_handler_id 47 (kgestM89ISOKbd) to these IDs.
-      // See event_tap_utility::make_event_for_virtual_hid_matching for the resulting macOS ISO key exchange.
-      parameters.set_vendor_id(pqrs::hid::vendor_id::value_t(0x05ac));
-      parameters.set_product_id(pqrs::hid::product_id::value_t(0x0250));
-    } else if (t == pqrs::osx::iokit_keyboard_type::jis) {
-      // Apple Aluminum USB Keyboard (A1243) (JIS)
-      parameters.set_vendor_id(pqrs::hid::vendor_id::value_t(0x05ac));
-      parameters.set_product_id(pqrs::hid::product_id::value_t(0x0251));
-    } else {
-      logger::get_logger()->warn("unknown virtual_hid_keyboard keyboard_type: {0}", type_safe::get(t));
-    }
-
-    virtual_hid_device_service_client_->async_virtual_hid_keyboard_initialize(parameters);
-  }
-
-  void update_virtual_hid_pointing() {
-    if (needs_prepare_virtual_hid_pointing_device()) {
-      virtual_hid_device_service_client_->async_virtual_hid_pointing_initialize();
+  void release_input_for_keyboard_recreation() {
+    if (!virtual_hid_devices_->prepare_keyboard_recreation()) {
       return;
     }
 
-    virtual_hid_device_service_client_->async_virtual_hid_pointing_terminate();
+    // The tap reports Caps Lock's on/off state as down/up. A physical Caps
+    // Lock press from an exclusively opened device still has to be released.
+    if (input_press_tracker_.has_press_other_than(event_tap_keyboard_device_id_.value_or(device_id(0)),
+                                                  momentary_switch_event(modifier_flag::caps_lock)) ||
+        post_event_to_virtual_devices_manipulator_->get_queue().has_pending_hid_reports()) {
+      keyboard_input_release_check_.debounce_after([this] {
+        release_input_for_keyboard_recreation();
+      },
+                                                   std::chrono::milliseconds(100));
+      return;
+    }
+
+    remapping_paused_for_keyboard_recreation_ = true;
+    setup_event_tap_monitor(cgeventtap_fallback_enabled_);
+    try_releasing_physical_hid_for_keyboard_recreation();
+    finish_releasing_input_for_keyboard_recreation();
+  }
+
+  void try_releasing_physical_hid_for_keyboard_recreation() {
+    auto attempt = std::make_shared<physical_hid_stop_attempt>();
+    for (const auto& entry : entries_ | std::views::values) {
+      if (!entry->get_device_properties()->get_device_identifiers().get_is_virtual_device()) {
+        attempt->pending_device_ids.insert(entry->get_device_id());
+      }
+    }
+
+    physical_hid_stop_attempt_ = attempt;
+    for (auto&& entry : entries_ | std::views::values) {
+      if (entry->get_device_properties()->get_device_identifiers().get_is_virtual_device()) {
+        grab_device(*entry);
+      } else {
+        grab_device(*entry, [attempt, device_id = entry->get_device_id()](const auto&) {
+          attempt->pending_device_ids.erase(device_id);
+        });
+      }
+    }
+  }
+
+  void finish_releasing_input_for_keyboard_recreation() {
+    if (!physical_hid_stop_attempt_ || !virtual_hid_devices_->prepare_keyboard_recreation()) {
+      return;
+    }
+
+    const auto attempt_finished = physical_hid_stop_attempt_->pending_device_ids.empty();
+    const auto device_still_seized = std::ranges::any_of(entries_ | std::views::values, [](const auto& entry) {
+      return entry->seized();
+    });
+    if (!attempt_finished || device_still_seized) {
+      if (attempt_finished) {
+        try_releasing_physical_hid_for_keyboard_recreation();
+      } else {
+        // A close guarded by pending input has no completion until its guard
+        // becomes true. Recheck it as keyboard state changes.
+        for (const auto& entry : entries_ | std::views::values) {
+          if (!entry->get_device_properties()->get_device_identifiers().get_is_virtual_device()) {
+            entry->async_reevaluate_stop_hid_device_events_monitor();
+          }
+        }
+      }
+      keyboard_input_release_check_.debounce_after([this] {
+        finish_releasing_input_for_keyboard_recreation();
+      },
+                                                   std::chrono::milliseconds(25));
+      return;
+    }
+
+    if (!virtual_hid_devices_->get_state().get_virtual_hid_keyboard_ready()) {
+      return;
+    }
+
+    // The HID run loop can have queued device-ungrabbed callbacks that still
+    // need to reach the manipulator pipeline.
+    enqueue_to_dispatcher([this, attempt = physical_hid_stop_attempt_] {
+      finish_keyboard_recreation_input_cleanup(attempt);
+    });
+  }
+
+  void finish_keyboard_recreation_input_cleanup(const std::shared_ptr<physical_hid_stop_attempt>& attempt) {
+    if (physical_hid_stop_attempt_ != attempt || !virtual_hid_devices_->prepare_keyboard_recreation()) {
+      return;
+    }
+
+    // A tap completed during the handoff still has to reach the old devices.
+    if (manipulator_managers_connector_.min_input_event_time_stamp() ||
+        post_event_to_virtual_devices_manipulator_->get_queue().has_pending_hid_reports() ||
+        !virtual_hid_devices_->get_state().get_virtual_hid_keyboard_ready()) {
+      keyboard_input_release_check_.debounce_after([this, attempt] {
+        finish_keyboard_recreation_input_cleanup(attempt);
+      },
+                                                   std::chrono::milliseconds(10));
+      return;
+    }
+
+    physical_hid_stop_attempt_.reset();
+    virtual_hid_devices_->keyboard_input_released();
+  }
+
+  void resume_remapping_after_keyboard_recreation() {
+    if (!wait_for_native_keyboard_release_) {
+      return;
+    }
+
+    // Wait before installing the new EventTap. Each released HID device also
+    // checks again before opening, including when IOKit retries the open.
+    if (device_grabber_details::entry::native_input_is_down() ||
+        !virtual_hid_devices_->get_state().get_virtual_hid_keyboard_ready()) {
+      keyboard_input_release_check_.debounce_after([this] {
+        resume_remapping_after_keyboard_recreation();
+      },
+                                                   std::chrono::milliseconds(50));
+      return;
+    }
+
+    wait_for_native_keyboard_release_ = false;
+    remapping_paused_for_keyboard_recreation_ = false;
+    setup_event_tap_monitor(cgeventtap_fallback_enabled_);
+    async_grab_devices();
+  }
+
+  void update_virtual_hid_pointing() {
+    virtual_hid_devices_->update_pointing(needs_prepare_virtual_hid_pointing_device());
   }
 
   [[nodiscard]] bool need_to_disable_built_in_keyboard() const {
@@ -1157,72 +1233,47 @@ private:
       post_event_to_virtual_devices_manipulator_->set_cgeventtap_fallback_enabled(cgeventtap_fallback_enabled_);
     }
 
-    setup_event_tap_monitor(virtual_hid_devices_state_.get_virtual_hid_keyboard_ready() &&
-                                cgeventtap_fallback_enabled_,
-                            cgeventtap_fallback_preserve_display_brightness_);
-
-    if (!value) {
-      interrupt_cgeventtap_fallback_input();
-    }
+    setup_event_tap_monitor(cgeventtap_fallback_enabled_);
 
     async_grab_devices();
   }
 
-  void setup_event_tap_monitor(bool cgeventtap_fallback_enabled,
-                               bool preserve_display_brightness = false) {
-    logger::get_logger()->debug("setup_event_tap_monitor (enable_cgeventtap_fallback={0}, preserve_display_brightness={1})",
-                                cgeventtap_fallback_enabled,
-                                preserve_display_brightness);
-
-    // Keep only the latest requested configuration while the previous monitor
-    // is stopping. This prevents old and new EventTaps from being active at the
-    // same time when configuration changes arrive in quick succession.
-    pending_event_tap_monitor_configuration_ = std::make_pair(cgeventtap_fallback_enabled,
-                                                           preserve_display_brightness);
-
-    if (event_tap_monitor_stopping_) {
-      return;
-    }
-
-    if (event_tap_monitor_) {
-      event_tap_monitor_stopping_ = true;
-
-      std::weak_ptr<bool> weak_lifetime(event_tap_monitor_lifetime_);
-      async_stop_event_tap_monitor([this, weak_lifetime] {
-        // Both invalidation and this completion run on the shared dispatcher,
-        // so a valid token guarantees that device_grabber is still alive here.
-        if (!weak_lifetime.lock()) {
-          return;
-        }
-
-        event_tap_monitor_stopping_ = false;
-        create_pending_event_tap_monitor();
-      });
-
-      return;
-    }
-
-    create_pending_event_tap_monitor();
+  [[nodiscard]] bool should_capture_event_tap_keyboard(bool fallback_enabled) const {
+    return fallback_enabled && !remapping_paused_for_keyboard_recreation_ &&
+           virtual_hid_devices_->get_state().get_virtual_hid_keyboard_ready();
   }
 
-  void create_pending_event_tap_monitor() {
-    if (!pending_event_tap_monitor_configuration_) {
-      return;
+  void setup_event_tap_monitor(bool cgeventtap_fallback_enabled) {
+    logger::get_logger()->debug("setup_event_tap_monitor (enable_cgeventtap_fallback={0})",
+                                cgeventtap_fallback_enabled);
+
+    const auto replacing_monitor = static_cast<bool>(event_tap_monitor_);
+    if (replacing_monitor) {
+      const auto captures_keyboard = event_tap_monitor_->captures_keyboard();
+      stop_event_tap_monitor();
+      if (captures_keyboard) {
+        // The old tap has delivered its last captured keyboard event.
+        interrupt_cgeventtap_fallback_input();
+      }
     }
 
-    auto [cgeventtap_fallback_enabled, preserve_display_brightness] = *pending_event_tap_monitor_configuration_;
-    pending_event_tap_monitor_configuration_ = std::nullopt;
+    create_event_tap_monitor(should_capture_event_tap_keyboard(cgeventtap_fallback_enabled));
+    if (replacing_monitor) {
+      finish_releasing_input_for_keyboard_recreation();
+    }
+  }
 
+  void create_event_tap_monitor(bool cgeventtap_fallback_enabled) {
     event_tap_monitor_ = std::make_unique<event_tap_monitor>(
         cgeventtap_fallback_enabled,
-        preserve_display_brightness,
+        cgeventtap_fallback_preserve_display_brightness_,
         post_event_to_virtual_devices_manipulator_->get_virtual_hid_keyboard_pressed_keys_manager(),
         post_event_to_virtual_devices_manipulator_->get_keyboard_suppression());
 
-    auto t = core_configuration_->get_selected_profile().get_virtual_hid_keyboard()->get_iokit_keyboard_type();
-    event_tap_monitor_->set_virtual_hid_keyboard_is_iso(t == pqrs::osx::iokit_keyboard_type::iso);
+    event_tap_monitor_->set_virtual_hid_keyboard_is_iso(virtual_hid_devices_->keyboard_is_iso());
 
-    event_tap_monitor_->pointing_device_event_arrived.connect([this](auto&& event_type, auto&& event) {
+    event_tap_connections_ = std::make_unique<pqrs::signal_slot::scoped_connections>();
+    event_tap_connections_->add(event_tap_monitor_->pointing_device_event_arrived.connect([this](auto&& event_type, auto&& event) {
       event_queue::entry entry({
           .device_id = device_id(0),
           .event_time_stamp = event_queue::event_time_stamp(pqrs::osx::chrono::mach_absolute_time_point()),
@@ -1234,34 +1285,23 @@ private:
       merged_input_event_queue_->push_back_entry(entry);
 
       krbn_notification_center::get_instance().enqueue_input_event_arrived(*this);
-    });
+    }));
 
-    event_tap_monitor_->keyboard_event_arrived.connect([this](auto&& event_type, auto&& event) {
+    event_tap_connections_->add(event_tap_monitor_->keyboard_capture_interrupted.connect([this] {
+      interrupt_cgeventtap_fallback_input();
+    }));
+    event_tap_connections_->add(event_tap_monitor_->keyboard_event_arrived.connect([this](auto&& event_type, auto&& event) {
       event_tap_keyboard_event_arrived(event_type, event);
-    });
+    }));
 
     event_tap_monitor_->async_start();
   }
 
-  void async_stop_event_tap_monitor(std::function<void()> completion = nullptr) {
-    if (!event_tap_monitor_) {
-      if (completion) {
-        completion();
-      }
-      return;
-    }
-
-    // Remove the monitor from device_grabber immediately so shutdown or a new
-    // setup can continue without waiting for its run-loop thread. Keep it alive
-    // through the completion until EventTap cleanup has finished on that thread.
-    std::shared_ptr<event_tap_monitor> event_tap_monitor(std::move(event_tap_monitor_));
-    event_tap_monitor->async_stop([event_tap_monitor, completion] {
-      // Keep event_tap_monitor alive until its run loop has stopped, then
-      // continue a pending replacement if the owner is still alive.
-      if (completion) {
-        completion();
-      }
-    });
+  void stop_event_tap_monitor() {
+    // The destructor delivers captured keyboard events before the handlers
+    // are disconnected and before this grabber releases its input state.
+    event_tap_monitor_.reset();
+    event_tap_connections_.reset();
   }
 
   // Some input paths (for example around secure event input transitions or CGEventTap fallback re-entry)
@@ -1272,9 +1312,10 @@ private:
   [[nodiscard]] std::optional<event_queue::output_press_id> track_input_press(
       device_id device,
       const event_queue::event& event,
-      event_type type) {
-    auto press = input_press_tracker_.track(device, event, type);
-    if (!press) {
+      event_type type,
+      bool release_only = false) {
+    auto press = input_press_tracker_.track(device, event, type, release_only);
+    if (!press && !release_only) {
       if (type == event_type::key_down) {
         logger::get_logger()->info("drop duplicated momentary switch key_down before merged_input_event_queue insertion");
       } else {
@@ -1287,29 +1328,32 @@ private:
   std::weak_ptr<console_user_server_peer> weak_console_user_server_peer_;
   std::weak_ptr<core_service_daemon_state_manager> weak_core_service_daemon_state_manager_;
 
-  std::shared_ptr<pqrs::karabiner::driverkit::virtual_hid_device_service::client> virtual_hid_device_service_client_;
-
-  virtual_hid_devices_state virtual_hid_devices_state_;
+  std::unique_ptr<virtual_hid_device_manager> virtual_hid_devices_;
 
   // Connections to signals owned by objects that may outlive device_grabber.
   // Keep them here to ensure that callbacks referencing this are disconnected
   // before device_grabber is destroyed.
-  std::vector<nod::scoped_connection> external_signal_connections_;
+  std::vector<pqrs::signal_slot::scoped_connection> external_signal_connections_;
+  pqrs::signal_slot::scoped_connections device_grabber_connections_;
 
   std::unique_ptr<configuration_monitor> configuration_monitor_;
+  pqrs::signal_slot::scoped_connections configuration_monitor_connections_;
   pqrs::not_null_shared_ptr_t<const core_configuration::core_configuration> core_configuration_;
 
   std::unique_ptr<event_tap_monitor> event_tap_monitor_;
-  std::shared_ptr<bool> event_tap_monitor_lifetime_ = std::make_shared<bool>();
-  std::optional<std::pair<bool, bool>> pending_event_tap_monitor_configuration_;
-  bool event_tap_monitor_stopping_ = false;
+  std::unique_ptr<pqrs::signal_slot::scoped_connections> event_tap_connections_;
   std::optional<bool> last_caps_lock_state_;
   std::optional<device_id> event_tap_keyboard_device_id_;
+  bool remapping_paused_for_keyboard_recreation_ = false;
+  bool wait_for_native_keyboard_release_ = false;
+  std::shared_ptr<physical_hid_stop_attempt> physical_hid_stop_attempt_;
   std::unique_ptr<pqrs::osx::iokit_hid_manager> hid_manager_;
   std::unordered_map<device_id, pqrs::not_null_shared_ptr_t<device_grabber_details::entry>> entries_;
+  std::unordered_map<device_id, pqrs::signal_slot::scoped_connections> entry_connections_;
   std::unordered_set<device_id> temporarily_ignored_device_ids_;
 
   std::unique_ptr<pqrs::osx::hitoolbox::secure_event_input_monitor> secure_event_input_monitor_;
+  pqrs::signal_slot::scoped_connection secure_event_input_monitor_connection_;
 
   pqrs::osx::system_preferences::properties system_preferences_properties_;
 
@@ -1341,5 +1385,8 @@ private:
   bool cgeventtap_fallback_preserve_display_brightness_ = false;
 
   mutable pqrs::spdlog::unique_filter logger_unique_filter_;
+
+  // Destruction requires detach, including when construction throws.
+  pqrs::dispatcher::extra::debounced_task keyboard_input_release_check_{*this};
 };
 } // namespace krbn::core_service::daemon

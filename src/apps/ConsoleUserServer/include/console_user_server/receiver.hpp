@@ -14,17 +14,20 @@
 #include <pqrs/osx/input_source_selector.hpp>
 #include <pqrs/osx/input_source_selector/extra/nlohmann_json.hpp>
 #include <pqrs/osx/xpc.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
+#include <pqrs/signal_slot/signal.hpp>
+#include <unordered_set>
 
 namespace krbn::console_user_server {
 namespace xpc = pqrs::osx::xpc;
 
-class receiver final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class receiver final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   // Signals (invoked from the shared dispatcher thread)
 
-  nod::signal<void(const xpc::listener_recovery_request&)> listener_recovery_required;
+  pqrs::signal_slot::signal<void(const xpc::listener_recovery_request&)> listener_recovery_required;
 
   // Methods
 
@@ -33,7 +36,8 @@ public:
   receiver(std::weak_ptr<settings_window_guidance_manager> weak_settings_window_guidance_manager,
            std::weak_ptr<software_function_handler> weak_software_function_handler,
            std::weak_ptr<update_check_scheduler> weak_update_check_scheduler)
-      : weak_settings_window_guidance_manager_(weak_settings_window_guidance_manager),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        weak_settings_window_guidance_manager_(weak_settings_window_guidance_manager),
         weak_software_function_handler_(weak_software_function_handler),
         weak_update_check_scheduler_(weak_update_check_scheduler),
         input_source_selector_(std::make_unique<pqrs::osx::input_source_selector::selector>(weak_dispatcher_)),
@@ -41,7 +45,7 @@ public:
         send_user_command_handler_(std::make_unique<send_user_command_handler>()) {
     dispatcher_client_constructor_guard_.initialize(
         [&] {
-          server_ = std::make_shared<xpc::listener>(
+          auto result = xpc::listener::make(
               weak_dispatcher_,
               xpc::listener_options({
                   .common_parameters = {
@@ -56,38 +60,36 @@ public:
                       .service_name = constants::get_console_user_server_mach_service_name(),
                   },
               }));
+          if (!result) {
+            logger::get_logger()->error("Failed to create ConsoleUserServer XPC listener");
+            return;
+          }
+          server_ = std::shared_ptr<xpc::listener>(std::move(*result));
 
-          server_->listener_started.connect([] {
-            logger::get_logger()->debug("receiver: listener_started");
-          });
-
-          server_->listener_recovery_required.connect([this](const auto& request) {
-            listener_recovery_required(request);
-          });
-
-          server_->peer_ready.connect([](const auto&) {
-            // Do nothing
-          });
-
-          server_->peer_interrupted.connect([](const auto&) {
-            // Do nothing
-          });
-
-          server_->peer_invalidated.connect([](const auto& context,
-                                               const auto& error_code) {
-            logger::get_logger()->debug("receiver: peer_invalidated ({0}): {1}",
-                                        context.id,
-                                        error_code.message());
-          });
-
-          server_->message_received.connect([](const auto&, auto&&) {
-            // Do nothing
-          });
-
-          server_->request_received.connect([this](const auto& context,
-                                                   auto&& buffer) {
-            handle_request(context,
-                           buffer);
+          server_connection_ = server_->connect({
+              .listener_started = [] {
+                logger::get_logger()->debug("receiver: listener_started");
+              },
+              .listener_recovery_required = [this](const auto& request) {
+                listener_recovery_required(request);
+              },
+              .session_started = [this](const auto& context) {
+                sessions_.insert(context.session);
+                logger::get_logger()->debug("ConsoleUserServer XPC peer ready ({0})", context.id);
+              },
+              .session_ended = [this](const auto& context, const auto& error) {
+                handle_session_ended(context, error);
+              },
+              .peer_setup_failed = [](const auto& context, const auto& error) {
+                logger::get_logger()->debug("receiver: XPC peer setup failed ({0}): {1}", context.id, error.message());
+              },
+              .message_received = [](const auto& context, const auto&) {
+                logger::get_logger()->debug("ConsoleUserServer ignored unsolicited XPC message ({0})", context.id);
+              },
+              .request_received = [this](const auto& context, auto&& buffer) {
+                handle_request(context,
+                               buffer);
+              },
           });
 
           server_->async_start();
@@ -175,6 +177,8 @@ public:
 
 private:
   void cleanup() {
+    server_connection_.reset();
+    sessions_.clear();
     input_source_selector_ = nullptr;
     shell_command_handler_ = nullptr;
     send_user_command_handler_ = nullptr;
@@ -184,10 +188,18 @@ private:
 
   void async_respond(xpc::reply_token reply,
                      nlohmann::json json) {
-    if (server_) {
-      server_->async_reply(reply,
-                           std::make_shared<const std::vector<uint8_t>>(nlohmann::json::to_msgpack(json)));
+    if (!server_) {
+      return;
     }
+
+    auto data = nlohmann::json::to_msgpack(json);
+    if (data.size() > constants::xpc_max_message_size) {
+      logger::get_logger()->debug("receiver: XPC reply exceeds the message size limit");
+      return;
+    }
+
+    // The reply token cannot be reused after the session ends.
+    static_cast<void>(server_->async_reply(reply, std::make_shared<const std::vector<uint8_t>>(std::move(data))));
   }
 
   void async_respond_none(xpc::reply_token reply) {
@@ -197,13 +209,22 @@ private:
                   });
   }
 
+  void handle_session_ended(const xpc::peer_context& context, const std::error_code& error) {
+    if (sessions_.erase(context.session)) {
+      logger::get_logger()->debug("receiver: XPC session ended ({0}): {1}", context.id, error.message());
+    }
+  }
+
   void handle_request(const xpc::request_context& context,
                       std::shared_ptr<const std::vector<uint8_t>> buffer) {
+    if (!sessions_.contains(context.peer.session)) {
+      return;
+    }
     auto peer_id = context.peer.id;
     auto reply = context.reply;
 
     if (buffer->empty()) {
-      server_->async_cancel_peer(peer_id);
+      server_->async_cancel_peer(peer_id, context.peer.session);
       return;
     }
 
@@ -212,7 +233,7 @@ private:
     // over the existing CoreService connection and does not connect here.
     if (!context.peer.identity ||
         context.peer.identity->get_euid() != geteuid()) {
-      server_->async_cancel_peer(peer_id);
+      server_->async_cancel_peer(peer_id, context.peer.session);
       return;
     }
 
@@ -246,12 +267,12 @@ private:
           break;
 
         default:
-          server_->async_cancel_peer(peer_id);
+          server_->async_cancel_peer(peer_id, context.peer.session);
           break;
       }
     } catch (std::exception& e) {
       logger::get_logger()->error("received data is corrupted");
-      server_->async_cancel_peer(peer_id);
+      server_->async_cancel_peer(peer_id, context.peer.session);
     }
   }
 
@@ -262,5 +283,7 @@ private:
   std::unique_ptr<shell_command_handler> shell_command_handler_;
   std::unique_ptr<send_user_command_handler> send_user_command_handler_;
   std::shared_ptr<xpc::listener> server_;
+  std::unordered_set<xpc::session_id> sessions_;
+  pqrs::signal_slot::scoped_connection server_connection_;
 };
 } // namespace krbn::console_user_server

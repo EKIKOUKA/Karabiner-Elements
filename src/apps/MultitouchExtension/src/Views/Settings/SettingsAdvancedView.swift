@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct SettingsAdvancedView: View {
-  @AppLocalizationContext private var localized
   @ObservedObject private var userSettings = UserSettings.shared
 
   var body: some View {
@@ -11,13 +10,7 @@ struct SettingsAdvancedView: View {
           VStack(alignment: .leading) {
             HStack {
               Toggle(isOn: $userSettings.relaunchAfterWakeUpFromSleep) {
-                AppLocalizedText([
-                  "multitouch_extension.advanced.relaunch",
-                  " ",
-                  .init(
-                    "settings.general.defaults.value",
-                    arguments: ["value": localized("shared.value.on")]),
-                ])
+                AppLocalizedText("multitouch_extension.advanced.relaunch")
               }
               .switchToggleStyle()
             }

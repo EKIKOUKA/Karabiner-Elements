@@ -8,28 +8,39 @@
 
 #include <Carbon/Carbon.h>
 #include <chrono>
+#include <functional>
 #include <memory>
-#include <nod/nod.hpp>
 #include <pqrs/dispatcher.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
+#include <pqrs/signal_slot/signal.hpp>
 #include <utility>
 
 namespace pqrs::osx::hitoolbox {
 
-class secure_event_input_monitor : public dispatcher::extra::dispatcher_client {
+class secure_event_input_monitor : public dispatcher::dispatcher_client {
 private:
   // Keep the guard first so member initialization failures also detach.
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
-  //
-  // Signals (invoked from the dispatcher thread)
-  //
+  struct handlers final {
+    std::function<void(bool enabled)> secure_event_input_enabled_changed{};
+  };
 
-  nod::signal<void(bool)> secure_event_input_enabled_changed;
+  // Omitted handlers are ignored. Changes are delivered on the dispatcher
+  // thread. Callbacks must not let exceptions escape.
+  // Lvalues are copied. Rvalues are cleared when their handlers are taken.
+  // Keep the connection while notifications are needed and reset or destroy
+  // it outside its callback.
+  [[nodiscard]] signal_slot::scoped_connection connect(const handlers& callbacks) {
+    return connect(handlers(callbacks));
+  }
 
-  //
-  // Methods
-  //
+  [[nodiscard]] signal_slot::scoped_connection connect(handlers&& callbacks) {
+    std::function<void(bool)> callback;
+    callback.swap(callbacks.secure_event_input_enabled_changed);
+    return secure_event_input_enabled_changed_.connect(std::move(callback));
+  }
 
   secure_event_input_monitor(const secure_event_input_monitor&) = delete;
   secure_event_input_monitor& operator=(const secure_event_input_monitor&) = delete;
@@ -54,7 +65,7 @@ public:
             auto enabled = IsSecureEventInputEnabled();
             if (secure_event_input_enabled_ != enabled) {
               secure_event_input_enabled_ = enabled;
-              secure_event_input_enabled_changed(secure_event_input_enabled_);
+              secure_event_input_enabled_changed_(secure_event_input_enabled_);
             }
           },
           check_interval_);
@@ -75,6 +86,7 @@ private:
   const std::chrono::milliseconds check_interval_;
 
   bool secure_event_input_enabled_{IsSecureEventInputEnabled() != 0};
+  signal_slot::signal<void(bool)> secure_event_input_enabled_changed_;
 
   // Construct after potentially throwing members; destruction requires detach.
   pqrs::dispatcher::extra::timer timer_{*this};

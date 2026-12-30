@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core_service_daemon_client.hpp"
+#include "interruptible_line_reader.hpp"
 #include "json_utility.hpp"
 #include "process_lifecycle_manager.hpp"
 #include "termination_signal_monitor.hpp"
@@ -13,18 +14,20 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <pqrs/dispatcher.hpp>
+#include <pqrs/signal_slot/scoped_connections.hpp>
 #include <pqrs/thread_wait.hpp>
 #include <stdexcept>
 
 namespace krbn::cli::set_variables_from_stdin {
-class runner final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class runner final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   runner(const runner&) = delete;
 
   explicit runner(bool verbose)
-      : verbose_(verbose),
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        verbose_(verbose),
         input_completion_wait_(pqrs::make_thread_wait()) {
     dispatcher_client_constructor_guard_.initialize();
   }
@@ -33,42 +36,43 @@ public:
     detach_from_dispatcher();
   }
 
-  int run(std::istream& input);
+  int run();
 
 private:
-  class components_manager final : public pqrs::dispatcher::extra::dispatcher_client {
-    pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+  class components_manager final : public pqrs::dispatcher::dispatcher_client {
+    pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
   public:
     components_manager(const components_manager&) = delete;
 
     explicit components_manager(runner& runner)
-        : runner_(runner),
+        : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+          runner_(runner),
           client_(std::make_shared<core_service_daemon_client>()) {
       dispatcher_client_constructor_guard_.initialize(
           [&] {
-            client_->connected.connect([this] {
+            client_connections_.add(client_->connected.connect([this] {
               connected_ = true;
               schedule_process_pending_task(std::chrono::milliseconds(0));
-            });
+            }));
 
-            client_->connect_failed.connect([this](auto&&) {
+            client_connections_.add(client_->connect_failed.connect([this](auto&&) {
               connected_ = false;
               request_failed_ = true;
 
               // If EOF was enqueued before the connection failure was reported,
               // process it now so that the command does not wait for a reconnect.
               schedule_process_pending_task(std::chrono::milliseconds(0));
-            });
+            }));
 
-            client_->closed.connect([this] {
+            client_connections_.add(client_->closed.connect([this] {
               connected_ = false;
               request_failed_ = true;
 
               // If EOF was enqueued before the disconnection was reported, process
               // it now so that the command does not wait for a reconnect.
               schedule_process_pending_task(std::chrono::milliseconds(0));
-            });
+            }));
 
             runner_.set_components_manager(this);
           });
@@ -82,6 +86,7 @@ private:
         request_failed_ = false;
         connected_ = false;
         callback_lifetime_.reset();
+        client_connections_.reset();
         client_ = nullptr;
       });
     }
@@ -170,6 +175,7 @@ private:
 
     runner& runner_;
     std::shared_ptr<core_service_daemon_client> client_;
+    pqrs::signal_slot::scoped_connections client_connections_;
     std::optional<nlohmann::json> request_variables_;
     bool request_in_flight_{false};
     bool request_failed_{false};
@@ -294,7 +300,7 @@ private:
   components_manager* components_manager_{nullptr};
 };
 
-inline int runner::run(std::istream& input) {
+inline int runner::run() {
   auto termination_wait = pqrs::make_thread_wait();
   std::atomic_int termination_signal{0};
 
@@ -319,16 +325,11 @@ inline int runner::run(std::istream& input) {
   process_lifecycle_manager::async_start();
 
   size_t line_number = 0;
-  std::string line;
-  while (termination_signal == 0) {
-    if (!std::getline(input, line)) {
-      break;
-    }
-
+  auto read_result = interruptible_line_reader::read_lines(STDIN_FILENO, termination_signal, [&](const std::string& line) {
     ++line_number;
 
     if (line.find_first_not_of(" \t\r\n") == std::string::npos) {
-      continue;
+      return;
     }
 
     try {
@@ -348,10 +349,10 @@ inline int runner::run(std::istream& input) {
       std::cerr << "set-variables-from-stdin error at line "
                 << line_number << ": " << e.what() << std::endl;
     }
-  }
+  });
 
   if (termination_signal == 0 &&
-      input.bad()) {
+      read_result == interruptible_line_reader::result::error) {
     std::cerr << "set-variables-from-stdin error: failed to read stdin" << std::endl;
   }
 
@@ -371,7 +372,7 @@ inline int runner::run(std::istream& input) {
     return 128 + termination_signal;
   }
 
-  return input.bad() ? 1 : 0;
+  return read_result == interruptible_line_reader::result::error ? 1 : 0;
 }
 
 } // namespace krbn::cli::set_variables_from_stdin

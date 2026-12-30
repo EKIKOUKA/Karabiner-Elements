@@ -47,10 +47,9 @@ To edit translations or add a language, see the [localization guide](src/apps/lo
 ### System requirements to build Karabiner-Elements
 
 - macOS 15+
-- Xcode 27+
+- Xcode 27.2+
 - Command Line Tools for Xcode (`xcode-select --install`)
 - xz (`brew install xz`)
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 - CMake (`brew install cmake`)
 
 ### How to build the package
@@ -138,7 +137,7 @@ After these steps, the Karabiner-Elements package you built should work.
 Karabiner-Elements uses some pre-built binaries and Swift packages during the build.
 
 - Pre-built binaries in the source tree:
-    - `vendor/Karabiner-DriverKit-VirtualHIDDevice/dist/Karabiner-DriverKit-VirtualHIDDevice-*.pkg` (the latest one)
+    - `vendor/vendor/dist/Karabiner-DriverKit-VirtualHIDDevice-*.pkg` (the latest one)
 - Swift packages resolved by Xcode/SwiftPM during the build include:
     - `Sparkle` for `Karabiner-Updater`
     - `AsyncAlgorithms`, `CodeEditor`, and other packages used by individual apps

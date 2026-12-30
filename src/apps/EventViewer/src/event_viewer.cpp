@@ -18,6 +18,8 @@
 #include <pqrs/gsl.hpp>
 #include <pqrs/osx/hitoolbox/secure_event_input_monitor.hpp>
 #include <pqrs/osx/iokit_hid_manager.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
+#include <pqrs/signal_slot/scoped_connections.hpp>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -38,13 +40,14 @@ std::atomic<uint64_t> hid_input_report_capture_device_id{0};
 std::shared_ptr<krbn::core_service_daemon_client> core_service_daemon_client;
 std::shared_ptr<krbn::console_user_server_client> console_user_server_client;
 
-class hid_value_monitor final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class hid_value_monitor final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   hid_value_monitor(const hid_value_monitor&) = delete;
 
-  hid_value_monitor() {
+  hid_value_monitor()
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()) {
     dispatcher_client_constructor_guard_.initialize(
         [&] {
           std::vector<pqrs::cf::cf_ptr<CFDictionaryRef>> matching_dictionaries{
@@ -79,12 +82,7 @@ public:
                   pqrs::hid::usage::consumer::programmable_buttons),
           };
 
-          hid_manager_ = std::make_unique<pqrs::osx::iokit_hid_manager>(
-              pqrs::dispatcher::extra::get_shared_dispatcher(),
-              pqrs::cf::run_loop_thread::extra::get_shared_run_loop_thread(),
-              matching_dictionaries);
-
-          hid_manager_->device_matched.connect([this](auto&& registry_entry_id, auto&& device_ptr) {
+          auto on_device_matched = [this](auto&& registry_entry_id, auto&& device_ptr) {
             if (!device_ptr) {
               return;
             }
@@ -94,7 +92,6 @@ public:
                                                                               *device_ptr);
             auto monitor = std::make_shared<krbn::hid_device_events_monitor>(
                 pqrs::dispatcher::extra::get_shared_dispatcher(),
-                pqrs::cf::run_loop_thread::extra::get_shared_run_loop_thread(),
                 *device_ptr,
                 krbn::hid_device_events_monitor::configuration{
                     // Some devices, such as ELECOM trackballs, produce additional input
@@ -115,36 +112,36 @@ public:
                       }
                     },
                 });
+            hid_device_monitor_connections_.erase(device_id);
             hid_device_events_monitors_.insert_or_assign(device_id, monitor);
 
-            monitor->started.connect([device_id] {
+            auto& monitor_connections = hid_device_monitor_connections_.try_emplace(device_id).first->second;
+            monitor_connections.add(monitor->started.connect([device_id](bool) {
               if (auto callback = hid_device_open_state_changed_callback.load()) {
                 callback(type_safe::get(device_id), true);
               }
-            });
+            }));
 
-            monitor->stopped.connect([this, device_id] {
-              handle_monitor_stopped(device_id);
-
+            monitor_connections.add(monitor->stopped.connect([device_id] {
               if (auto callback = hid_device_open_state_changed_callback.load()) {
                 callback(type_safe::get(device_id), false);
               }
-            });
+            }));
 
             const auto& device_identifiers = properties->get_device_identifiers();
             auto is_virtual_keyboard = device_identifiers.get_is_virtual_device() &&
                                        device_identifiers.get_is_keyboard();
-            monitor->values_arrived.connect([this, device_id, is_virtual_keyboard](auto&& values) {
+            monitor_connections.add(monitor->values_arrived.connect([this, device_id, is_virtual_keyboard](auto&& values, bool) {
               handle_hid_values(device_id,
                                 is_virtual_keyboard,
                                 *values);
-            });
+            }));
 
             start_monitor_if_desired(device_id,
                                      monitor);
-          });
+          };
 
-          hid_manager_->device_terminated.connect([this](auto&& registry_entry_id) {
+          auto on_device_terminated = [this](auto&& registry_entry_id) {
             auto device_id = krbn::make_device_id(registry_entry_id);
 
             if (auto callback = hid_device_open_state_changed_callback.load()) {
@@ -153,6 +150,7 @@ public:
 
             requested_monitor_device_ids_.erase(device_id);
             auto pending_stop_erased = pending_stop_device_ids_.erase(device_id) > 0;
+            hid_device_monitor_connections_.erase(device_id);
             hid_device_events_monitors_.erase(device_id);
 
             if (pending_stop_erased) {
@@ -160,13 +158,23 @@ public:
             }
 
             krbn::hat_switch_converter::get_global_hat_switch_converter()->erase_device(device_id);
-          });
+          };
 
-          hid_manager_->error_occurred.connect([](auto&& message, auto&& kern_return) {
+          auto on_error_occurred = [](auto&& message, auto&& kern_return) {
             krbn::logger::get_logger()->error("{0}: {1}", message, kern_return.to_string());
-          });
+          };
 
-          hid_manager_->async_start();
+          hid_manager_ = pqrs::osx::iokit_hid_manager::make(
+              pqrs::dispatcher::extra::get_shared_dispatcher(),
+              matching_dictionaries,
+              {
+                  .device_matched = std::move(on_device_matched),
+                  .device_terminated = std::move(on_device_terminated),
+                  .error_occurred = std::move(on_error_occurred),
+              });
+          if (!hid_manager_) {
+            krbn::logger::get_logger()->error("Failed to create IOKit HID manager");
+          }
         },
         [this] {
           cleanup();
@@ -194,10 +202,9 @@ public:
       // A monitor stops asynchronously. Wait for every previous open request to
       // finish stopping before notifying the caller and opening the new target.
       for (const auto& requested_device_id : requested_monitor_device_ids_) {
-        if (auto it = hid_device_events_monitors_.find(requested_device_id);
-            it != std::end(hid_device_events_monitors_)) {
+        if (hid_device_events_monitors_.contains(requested_device_id)) {
           pending_stop_device_ids_.insert(requested_device_id);
-          it->second->async_stop();
+          async_stop_monitor(requested_device_id);
         }
       }
       requested_monitor_device_ids_.clear();
@@ -225,6 +232,7 @@ public:
 private:
   void cleanup() {
     hid_manager_ = nullptr;
+    hid_device_monitor_connections_.clear();
     hid_device_events_monitors_.clear();
   }
 
@@ -238,10 +246,10 @@ private:
                                 const pqrs::not_null_shared_ptr_t<krbn::hid_device_events_monitor>& monitor) {
     if (pending_stop_device_ids_.empty() &&
         monitor_is_desired(device_id) &&
-        !requested_monitor_device_ids_.contains(device_id)) {
+        !requested_monitor_device_ids_.contains(device_id) &&
+        monitor->async_start(kIOHIDOptionsTypeNone, std::chrono::milliseconds(3000)) ==
+            krbn::hid_device_events_monitor::submission_status::accepted) {
       requested_monitor_device_ids_.insert(device_id);
-      monitor->async_start(kIOHIDOptionsTypeNone,
-                           std::chrono::milliseconds(3000));
     }
   }
 
@@ -262,9 +270,38 @@ private:
     }
   }
 
-  void handle_monitor_stopped(krbn::device_id device_id) {
-    if (pending_stop_device_ids_.erase(device_id) > 0) {
-      start_desired_monitors_if_ready();
+  void async_stop_monitor(krbn::device_id device_id) {
+    auto it = hid_device_events_monitors_.find(device_id);
+    if (it == hid_device_events_monitors_.end() || !pending_stop_device_ids_.contains(device_id)) {
+      return;
+    }
+
+    // A stop may complete without a lifecycle notification if the device
+    // was never opened. Use the request result to advance the handoff.
+    const auto submission = it->second->async_stop({}, [this, device_id](const auto& result) {
+      using status = pqrs::osx::iokit_hid_device_events_monitor::request_status;
+      switch (result.status) {
+        case status::stopped:
+        case status::already_stopped:
+        case status::device_removed:
+        case status::shutdown:
+          if (pending_stop_device_ids_.erase(device_id) > 0) {
+            start_desired_monitors_if_ready();
+          }
+          break;
+        case status::failed:
+          // A failed close can leave the old capture open.
+          enqueue_to_dispatcher([this, device_id] {
+            async_stop_monitor(device_id);
+          },
+                                when_now() + std::chrono::seconds(1));
+          break;
+        default:
+          break;
+      }
+    });
+    if (submission != krbn::hid_device_events_monitor::submission_status::accepted) {
+      pending_stop_device_ids_.erase(device_id);
     }
   }
 
@@ -335,6 +372,7 @@ private:
   std::unordered_map<krbn::device_id,
                      pqrs::not_null_shared_ptr_t<krbn::hid_device_events_monitor>>
       hid_device_events_monitors_;
+  std::unordered_map<krbn::device_id, pqrs::signal_slot::scoped_connections> hid_device_monitor_connections_;
   // Devices for which async_start has been requested, including monitors that
   // are still retrying IOHIDDeviceOpen.
   std::unordered_set<krbn::device_id> requested_monitor_device_ids_;
@@ -348,13 +386,14 @@ private:
 
 std::shared_ptr<hid_value_monitor> global_hid_value_monitor;
 
-class components_manager final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class components_manager final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   components_manager(const components_manager&) = delete;
 
-  components_manager() {
+  components_manager()
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()) {
     dispatcher_client_constructor_guard_.initialize(
         [&] {
           //
@@ -363,24 +402,24 @@ public:
 
           core_service_daemon_client_ = std::make_shared<krbn::core_service_daemon_client>();
 
-          core_service_daemon_client_->connected.connect([this] {
+          client_connections_.add(core_service_daemon_client_->connected.connect([this] {
             core_service_daemon_client_->async_observe_connected_devices();
 
             if (auto callback = core_service_connection_changed_callback.load()) {
               callback(true);
             }
-          });
-          core_service_daemon_client_->connect_failed.connect([](auto&&) {
+          }));
+          client_connections_.add(core_service_daemon_client_->connect_failed.connect([](auto&&) {
             if (auto callback = core_service_connection_changed_callback.load()) {
               callback(false);
             }
-          });
-          core_service_daemon_client_->closed.connect([] {
+          }));
+          client_connections_.add(core_service_daemon_client_->closed.connect([] {
             if (auto callback = core_service_connection_changed_callback.load()) {
               callback(false);
             }
-          });
-          core_service_daemon_client_->received.connect([](auto&& operation_type, auto&& json) {
+          }));
+          client_connections_.add(core_service_daemon_client_->received.connect([](auto&& operation_type, auto&& json) {
             try {
               switch (operation_type) {
                 case krbn::operation_type::manipulator_environment:
@@ -403,7 +442,7 @@ public:
             } catch (const std::exception&) {
               krbn::logger::get_logger()->error("core_service_daemon_client received data is corrupted");
             }
-          });
+          }));
 
           //
           // console_user_server_client_
@@ -411,7 +450,7 @@ public:
 
           console_user_server_client_ = std::make_shared<krbn::console_user_server_client>();
 
-          console_user_server_client_->received.connect([](auto&& operation_type, auto&& json) {
+          client_connections_.add(console_user_server_client_->received.connect([](auto&& operation_type, auto&& json) {
             if (operation_type != krbn::operation_type::frontmost_application_history) {
               return;
             }
@@ -424,7 +463,7 @@ public:
             } catch (const std::exception&) {
               krbn::logger::get_logger()->error("console_user_server_client received data is corrupted");
             }
-          });
+          }));
 
           //
           // secure_event_input_monitor_
@@ -432,10 +471,12 @@ public:
 
           secure_event_input_monitor_ = std::make_unique<pqrs::osx::hitoolbox::secure_event_input_monitor>(
               pqrs::dispatcher::extra::get_shared_dispatcher());
-          secure_event_input_monitor_->secure_event_input_enabled_changed.connect([](auto&& enabled) {
-            if (auto callback = secure_event_input_enabled_changed_callback.load()) {
-              callback(enabled);
-            }
+          secure_event_input_monitor_connection_ = secure_event_input_monitor_->connect({
+              .secure_event_input_enabled_changed = [](auto&& enabled) {
+                if (auto callback = secure_event_input_enabled_changed_callback.load()) {
+                  callback(enabled);
+                }
+              },
           });
 
           std::atomic_store(&core_service_daemon_client,
@@ -457,6 +498,7 @@ public:
       std::atomic_store(&global_hid_value_monitor,
                         std::shared_ptr<hid_value_monitor>());
 
+      client_connections_.reset();
       if (core_service_daemon_client_) {
         core_service_daemon_client_->unregister_callbacks_and_detach();
       }
@@ -470,6 +512,7 @@ public:
       core_service_daemon_client_ = nullptr;
       console_user_server_client_ = nullptr;
       hid_value_monitor_ = nullptr;
+      secure_event_input_monitor_connection_.reset();
       secure_event_input_monitor_ = nullptr;
 
       if (auto callback = core_service_connection_changed_callback.load()) {
@@ -496,6 +539,8 @@ private:
   std::shared_ptr<krbn::console_user_server_client> console_user_server_client_;
   std::shared_ptr<hid_value_monitor> hid_value_monitor_;
   std::unique_ptr<pqrs::osx::hitoolbox::secure_event_input_monitor> secure_event_input_monitor_;
+  pqrs::signal_slot::scoped_connection secure_event_input_monitor_connection_;
+  pqrs::signal_slot::scoped_connections client_connections_;
 };
 
 std::shared_ptr<krbn::dispatcher_utility::scoped_dispatcher_manager> scoped_dispatcher_manager;

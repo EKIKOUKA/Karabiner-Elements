@@ -3,6 +3,7 @@
 #include "run_loop_thread_utility.hpp"
 #include <boost/ut.hpp>
 #include <future>
+#include <pqrs/signal_slot/scoped_connections.hpp>
 
 namespace {
 class test_configuration_monitor final {
@@ -13,16 +14,16 @@ public:
                                                                            krbn::core_configuration::error_handling::loose,
                                                                            "target/system.json");
 
-    configuration_monitor_->core_configuration_updated.connect([this](auto&& weak_core_configuration) {
+    monitor_connections_.add(configuration_monitor_->core_configuration_updated.connect([this](auto&& weak_core_configuration) {
       ++count_;
       if (auto c = weak_core_configuration.lock()) {
         last_core_configuration_ = c;
       }
-    });
+    }));
 
-    configuration_monitor_->load_state_changed.connect([this](auto load_state) {
+    monitor_connections_.add(configuration_monitor_->load_state_changed.connect([this](auto load_state) {
       last_load_state_ = load_state;
-    });
+    }));
 
     configuration_monitor_->async_start();
 
@@ -54,6 +55,7 @@ private:
   size_t count_{0};
   std::shared_ptr<const krbn::core_configuration::core_configuration> last_core_configuration_;
   std::optional<krbn::core_configuration::core_configuration::load_state> last_load_state_;
+  pqrs::signal_slot::scoped_connections monitor_connections_;
 };
 } // namespace
 
@@ -81,12 +83,12 @@ int main() {
       std::promise<void> failed;
       std::promise<void> loaded;
       std::atomic<size_t> updates{0};
-      monitor.load_state_changed.connect([&](auto state) {
+      auto load_state_changed_connection = monitor.load_state_changed.connect([&](auto state) {
         if (state == krbn::core_configuration::core_configuration::load_state::permission_error) {
           failed.set_value();
         }
       });
-      monitor.core_configuration_updated.connect([&](auto configuration) {
+      auto core_configuration_updated_connection = monitor.core_configuration_updated.connect([&](auto configuration) {
         if (++updates == 1) {
           expect(!configuration.expired());
           loaded.set_value();
@@ -104,7 +106,9 @@ int main() {
       // Further retries must not publish a replacement for an already loaded configuration.
       monitor.async_retry_failed_load();
       std::promise<void> drained;
-      monitor.enqueue_to_dispatcher([&] { drained.set_value(); });
+      monitor.enqueue_to_dispatcher([&] {
+        drained.set_value();
+      });
       expect(drained.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
       expect(updates.load() == 1_u);
     }

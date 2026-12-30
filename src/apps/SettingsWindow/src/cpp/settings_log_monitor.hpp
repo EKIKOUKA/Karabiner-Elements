@@ -6,18 +6,20 @@
 #include "settings.hpp"
 #include <mutex>
 #include <pqrs/dispatcher.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
 #include <pqrs/spdlog.hpp>
 #include <set>
 #include <tuple>
 
-class settings_log_monitor final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class settings_log_monitor final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   settings_log_monitor(const settings_log_monitor&) = delete;
 
   explicit settings_log_monitor(krbn_log_messages_updated_t callback)
-      : callback_(callback) {
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        callback_(callback) {
     dispatcher_client_constructor_guard_.initialize(
         [&] {
           start();
@@ -58,17 +60,20 @@ public:
                                                        targets,
                                                        250);
 
-    monitor_->log_file_updated.connect([this](auto&& lines) {
-      lines_ = lines;
+    log_file_updated_connection_ = monitor_->connect({
+        .log_file_updated = [this](const auto& lines) {
+          lines_ = lines;
 
-      auto json_string = make_lines_json_string();
-      callback_(json_string.data(), json_string.size());
+          auto json_string = make_lines_json_string();
+          callback_(json_string.data(), json_string.size());
+        },
     });
 
     monitor_->async_start(std::chrono::milliseconds(1000));
   }
 
   void stop() {
+    log_file_updated_connection_.reset();
     monitor_ = nullptr;
   }
 
@@ -120,7 +125,8 @@ private:
   }
 
   std::unique_ptr<pqrs::spdlog::monitor> monitor_;
-  std::shared_ptr<std::deque<std::string>> lines_;
+  std::shared_ptr<const std::deque<std::string>> lines_;
   const krbn_log_messages_updated_t callback_;
   std::once_flag unregister_callbacks_and_detach_once_;
+  pqrs::signal_slot::scoped_connection log_file_updated_connection_;
 };

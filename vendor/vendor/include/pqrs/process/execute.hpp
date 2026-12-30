@@ -5,6 +5,7 @@
 // (See https://www.boost.org/LICENSE_1_0.txt)
 
 #include "process.hpp"
+#include <pqrs/thread_wait.hpp>
 #include <sstream>
 
 namespace pqrs::process {
@@ -16,29 +17,34 @@ public:
                  argv) {
     // `process_.wait()` joins the polling thread, but the signal handlers are
     // invoked on the dispatcher thread. Use `wait` to ensure that the enqueued
-    // `stdout_received`, `stderr_received`, `run_failed`, and `exited` handlers
-    // have been called before capturing the results.
+    // output handlers and the terminal notification have been called before
+    // capturing the results.
     const auto wait = pqrs::make_thread_wait();
 
     std::stringstream stdout;
     std::stringstream stderr;
 
-    process_.stdout_received.connect([&stdout](auto&& buffer) {
-      for (const auto& c : *buffer) {
-        stdout << c;
-      }
-    });
-    process_.stderr_received.connect([&stderr](auto&& buffer) {
-      for (const auto& c : *buffer) {
-        stderr << c;
-      }
-    });
-    process_.run_failed.connect([wait] {
-      wait->notify();
-    });
-    process_.exited.connect([this, wait](auto&& status) {
-      exit_code_ = WIFEXITED(status) ? std::optional<int>(WEXITSTATUS(status)) : std::nullopt;
-      wait->notify();
+    auto connection = process_.connect({
+        .stdout_received = [&stdout](auto&& buffer) {
+          for (const auto& c : *buffer) {
+            stdout << c;
+          }
+        },
+        .stderr_received = [&stderr](auto&& buffer) {
+          for (const auto& c : *buffer) {
+            stderr << c;
+          }
+        },
+        .run_failed = [wait] {
+          wait->notify();
+        },
+        .exited = [this, wait](auto&& status) {
+          exit_code_ = WIFEXITED(status) ? std::optional<int>(WEXITSTATUS(status)) : std::nullopt;
+          wait->notify();
+        },
+        .wait_failed = [wait](const auto&) {
+          wait->notify();
+        },
     });
     process_.run();
     process_.wait();
@@ -49,10 +55,7 @@ public:
     stderr_ = stderr.str();
   }
 
-  ~execute() {
-    dispatcher_->terminate();
-    dispatcher_ = nullptr;
-  }
+  ~execute() = default;
 
   execute(const execute&) = delete;
   execute(execute&&) = delete;

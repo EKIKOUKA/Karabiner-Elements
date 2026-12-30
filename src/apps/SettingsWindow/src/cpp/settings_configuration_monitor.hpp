@@ -7,9 +7,10 @@
 #include "settings_configuration_store.hpp"
 #include <mutex>
 #include <pqrs/dispatcher.hpp>
+#include <pqrs/signal_slot/scoped_connections.hpp>
 
-class settings_configuration_monitor final : public pqrs::dispatcher::extra::dispatcher_client {
-  pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
+class settings_configuration_monitor final : public pqrs::dispatcher::dispatcher_client {
+  pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_guard_{*this};
 
 public:
   settings_configuration_monitor(const settings_configuration_monitor&) = delete;
@@ -17,12 +18,16 @@ public:
   settings_configuration_monitor(
       krbn_core_configuration_updated_t callback,
       krbn_core_configuration_load_state_changed_t load_state_changed_callback)
-      : configuration_store_(std::make_shared<settings_configuration_store>(
+      : dispatcher_client(pqrs::dispatcher::extra::get_shared_dispatcher()),
+        configuration_store_(std::make_shared<settings_configuration_store>(
             settings_configuration_store::callbacks{
                 .updated = [callback](const auto& value) {
                   auto json = krbn::json_utility::dump(value);
-                  callback(json.data(), json.size()); },
-                .save = [](auto& configuration) { configuration.sync_save_to_file(); },
+                  callback(json.data(), json.size());
+                },
+                .save = [](auto& configuration) {
+                  configuration.sync_save_to_file();
+                },
             })),
         load_state_changed_callback_(load_state_changed_callback) {
     dispatcher_client_constructor_guard_.initialize();
@@ -50,13 +55,13 @@ public:
         geteuid(),
         krbn::core_configuration::error_handling::loose);
 
-    monitor_->core_configuration_updated.connect([this](auto&& weak_core_configuration) {
+    monitor_connections_.add(monitor_->core_configuration_updated.connect([this](auto&& weak_core_configuration) {
       if (auto core_configuration = weak_core_configuration.lock()) {
         configuration_store_->update(std::move(core_configuration));
       }
-    });
+    }));
 
-    monitor_->load_state_changed.connect([this](auto load_state) {
+    monitor_connections_.add(monitor_->load_state_changed.connect([this](auto load_state) {
       if (load_state != krbn::core_configuration::core_configuration::load_state::loaded) {
         configuration_store_->suspend_configuration();
       }
@@ -75,12 +80,13 @@ public:
           load_state_changed_callback_(krbn_core_configuration_load_state_other_error);
           break;
       }
-    });
+    }));
 
     monitor_->async_start();
   }
 
   void stop() {
+    monitor_connections_.reset();
     configuration_store_->stop();
     monitor_ = nullptr;
   }
@@ -106,4 +112,5 @@ private:
   pqrs::not_null_shared_ptr_t<settings_configuration_store> configuration_store_;
   const krbn_core_configuration_load_state_changed_t load_state_changed_callback_;
   std::once_flag unregister_callbacks_and_detach_once_;
+  pqrs::signal_slot::scoped_connections monitor_connections_;
 };
